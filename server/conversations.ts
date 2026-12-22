@@ -1,0 +1,459 @@
+import { randomUUID } from 'node:crypto'
+import { stat } from 'node:fs/promises'
+import path from 'node:path'
+import type {
+  Agent, Conversation, ConversationSummary, Message, MessageStatus, Part, PermissionReply, ServerEvent, TerminalSession,
+} from '../shared/types.ts'
+import { claude } from './adapters/claude.ts'
+import { codex } from './adapters/codex.ts'
+import { generic } from './adapters/generic.ts'
+import type { Adapter, Turn, TurnImage, TurnSink } from './adapters/types.ts'
+import { checkEffort, checkMode, checkModel } from './agents.ts'
+import type { Agents } from './agents.ts'
+import { childEnv, expandHome, findCommand, shellQuote } from './env.ts'
+import { HttpError } from './http.ts'
+import type { Mcp } from './mcp.ts'
+import { runProcess } from './process.ts'
+import type { RunningProcess } from './process.ts'
+import type { Store, StoredConversation } from './store.ts'
+
+const ADAPTERS: Record<Agent['kind'], Adapter> = { claude, codex, generic }
+const SAVE_EVERY_MS = 1000
+const SESSION_ID = /^[A-Za-z0-9][\w-]{0,127}$/
+
+interface RunningTurn {
+  message: Message
+  stopped: boolean
+  turn?: Turn
+  process?: RunningProcess
+  done: Promise<void>
+}
+
+const IMAGE_TYPES: Record<string, { extension: string; matches(data: Buffer): boolean }> = {
+  'image/png': { extension: 'png', matches: (d) => d.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])) },
+  'image/jpeg': { extension: 'jpg', matches: (d) => d.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])) },
+  'image/gif': { extension: 'gif', matches: (d) => d.subarray(0, 4).toString('latin1') === 'GIF8' },
+  'image/webp': { extension: 'webp', matches: (d) => d.subarray(0, 4).toString('latin1') === 'RIFF' && d.subarray(8, 12).toString('latin1') === 'WEBP' },
+}
+
+function checkImages(agent: Agent, input: unknown): { extension: string; mediaType: string; data: Buffer }[] {
+  if (input === undefined) return []
+  if (!Array.isArray(input) || input.length > 10) throw new HttpError(400, 'At most 10 images can be sent at once')
+  if (input.length && agent.kind === 'generic') throw new HttpError(400, `${agent.name} cannot receive images from here`)
+  return input.map((image) => {
+    const type = typeof image?.mediaType === 'string' && Object.hasOwn(IMAGE_TYPES, image.mediaType) ? IMAGE_TYPES[image.mediaType] : null
+    const data = Buffer.from(typeof image?.data === 'string' ? image.data : '', 'base64')
+    if (!type?.matches(data)) throw new HttpError(400, 'Only PNG, JPEG, GIF and WebP images can be sent')
+    if (data.length > 5 * 1024 * 1024) throw new HttpError(400, 'Images can be at most 5 MB each')
+    return { extension: type.extension, mediaType: image.mediaType, data }
+  })
+}
+
+type Listener = (json: string) => void
+
+export async function resolveDirectory(input: unknown): Promise<string> {
+  if (typeof input !== 'string' || !input.trim() || input.includes('\0')) throw new HttpError(400, 'Choose a folder')
+  const dir = expandHome(input.trim())
+  if (!path.isAbsolute(dir)) throw new HttpError(400, 'Use a full folder path, starting with / or ~')
+  const info = await stat(dir).catch(() => null)
+  if (!info?.isDirectory()) throw new HttpError(400, `The folder ${dir} does not exist`)
+  return path.resolve(dir)
+}
+
+function titleFrom(text: string): string {
+  const chars = [...text.replace(/\s+/g, ' ').trim()]
+  return chars.length > 60 ? `${chars.slice(0, 59).join('').trimEnd()}…` : chars.join('')
+}
+
+export class Conversations {
+  private readonly store: Store
+  private readonly agents: Agents
+  private readonly mcp: Mcp
+  private readonly all = new Map<string, StoredConversation>()
+  private readonly turns = new Map<string, RunningTurn>()
+  private readonly listeners = new Map<string, Set<Listener>>()
+  private readonly saveTimers = new Map<string, NodeJS.Timeout>()
+  private closing = false
+
+  constructor(store: Store, agents: Agents, mcp: Mcp) {
+    this.mcp = mcp
+    this.store = store
+    this.agents = agents
+  }
+
+  async init(): Promise<void> {
+    for (const c of await this.store.loadConversations()) {
+      let changed = false
+      for (const m of c.messages) {
+        if (m.status !== 'streaming') continue
+        m.status = 'stopped'
+        changed = true
+        m.parts = m.parts.map((p) => settledPart(p, 'stopped'))
+      }
+      this.all.set(c.id, c)
+      if (changed) this.save(c.id)
+    }
+  }
+
+  // --- reading
+
+  list(): ConversationSummary[] {
+    return [...this.all.values()].map((c) => this.summary(c)).sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  get(id: string): Conversation {
+    const c = this.require(id)
+    return { ...this.summary(c), messages: c.messages }
+  }
+
+  private require(id: string): StoredConversation {
+    const c = this.all.get(id)
+    if (!c) throw new HttpError(404, 'This chat no longer exists')
+    return c
+  }
+
+  private summary(c: StoredConversation): ConversationSummary {
+    const { messages: _messages, titled: _titled, ...rest } = c
+    return { ...rest, running: this.turns.has(c.id), waiting: this.waiting(c.id), resumeCommand: this.resumeCommand(c) }
+  }
+
+  private waiting(id: string): boolean {
+    return this.turns.get(id)?.message.parts.some((p) => p.type === 'permission' && p.status === 'pending') ?? false
+  }
+
+  private resumeCommand(c: StoredConversation): string {
+    const agent = this.agents.peek(c.agentId)
+    if (!agent || !SESSION_ID.test(c.sessionId)) return ''
+    const cd = `cd ${shellQuote(c.cwd)} && `
+    if (agent.kind === 'codex') return `${cd}codex resume ${c.sessionId}`
+    if (agent.kind !== 'claude') return ''
+    const profile = agent.env.CLAUDE_CONFIG_DIR
+    return `${cd}${profile ? `CLAUDE_CONFIG_DIR=${shellQuote(profile)} ` : ''}claude --resume ${c.sessionId}`
+  }
+
+  /** The snapshot is sent and the listener added in one go, so no event can fall in between. */
+  subscribe(id: string, listener: Listener): () => void {
+    listener(JSON.stringify({ type: 'snapshot', conversation: this.get(id) } satisfies ServerEvent))
+    let set = this.listeners.get(id)
+    if (!set) this.listeners.set(id, (set = new Set()))
+    set.add(listener)
+    return () => {
+      set.delete(listener)
+      if (!set.size && this.listeners.get(id) === set) this.listeners.delete(id)
+    }
+  }
+
+  private publish(id: string, event: ServerEvent): void {
+    const set = this.listeners.get(id)
+    if (!set?.size) return
+    const json = JSON.stringify(event)
+    for (const listener of [...set]) listener(json)
+  }
+
+  private publishSummary(c: StoredConversation): void {
+    this.publish(c.id, { type: 'conversation.updated', summary: this.summary(c) })
+  }
+
+  // --- changing
+
+  async create(input: Record<string, unknown>): Promise<Conversation> {
+    const agent = await this.agents.get(input.agentId)
+    const cwd = await resolveDirectory(input.cwd)
+    const model = checkModel(agent, input.model)
+    return this.add({
+      title: 'New chat', titled: false, agentId: agent.id, cwd, sessionId: '', updatedAt: Date.now(), messages: [], tokens: null,
+      model, effort: checkEffort(agent, model, input.effort), permissionMode: checkMode(agent, input.permissionMode),
+    })
+  }
+
+  private async add(fields: Omit<StoredConversation, 'id' | 'createdAt'>): Promise<Conversation> {
+    const c: StoredConversation = { id: randomUUID(), createdAt: Date.now(), ...fields }
+    this.all.set(c.id, c)
+    await this.flush(c.id)
+    return this.get(c.id)
+  }
+
+  async update(id: string, input: Record<string, unknown>): Promise<ConversationSummary> {
+    const c = this.require(id)
+    const next: Partial<StoredConversation> = {}
+    if (input.title !== undefined) {
+      if (typeof input.title !== 'string' || !input.title.trim()) throw new HttpError(400, 'Enter a title')
+      next.title = input.title.trim().slice(0, 200)
+      next.titled = true
+    }
+    if (input.model !== undefined || input.effort !== undefined || input.permissionMode !== undefined) {
+      const agent = await this.agents.get(c.agentId)
+      const model = input.model === undefined ? c.model : (next.model = checkModel(agent, input.model))
+      if (input.effort !== undefined) next.effort = checkEffort(agent, model, input.effort)
+      else if (!agent.models.find((m) => m.id === model)?.efforts.some((e) => e.id === c.effort)) next.effort = ''
+      if (input.permissionMode !== undefined) next.permissionMode = checkMode(agent, input.permissionMode)
+    }
+    Object.assign(c, next)
+    await this.flush(id)
+    this.publishSummary(c)
+    return this.summary(c)
+  }
+
+  async remove(id: string): Promise<void> {
+    this.require(id)
+    const running = this.turns.get(id)
+    this.stop(id)
+    this.all.delete(id) // from here on nothing saves it again
+    clearTimeout(this.saveTimers.get(id))
+    this.saveTimers.delete(id)
+    await this.store.deleteConversation(id)
+    await running?.done
+  }
+
+  async send(id: string, input: Record<string, unknown>): Promise<void> {
+    const c = this.require(id)
+    const text = typeof input.text === 'string' ? input.text.replaceAll('\0', '') : ''
+    if (!text.trim() && !(Array.isArray(input.images) && input.images.length)) throw new HttpError(400, 'Write a message first')
+    const busy = () => { if (this.turns.has(id)) throw new HttpError(409, 'Wait for the current reply to finish, or stop it') }
+    busy()
+    const agent = await this.agents.get(c.agentId)
+    const cwd = await resolveDirectory(c.cwd)
+    const env = childEnv(agent.env)
+    const command = findCommand(agent.command, env)
+    if (!command) throw new HttpError(400, `"${agent.command}" was not found on this computer`)
+    const images: (TurnImage & { url: string })[] = []
+    try {
+      for (const { extension, mediaType, data } of checkImages(agent, input.images)) {
+        const { name, path: file } = await this.store.saveImage(id, extension, data)
+        images.push({ path: file, mediaType, base64: data.toString('base64'), url: `/api/conversations/${id}/images/${name}` })
+      }
+      // Everything below is synchronous, so two requests cannot both get here.
+      busy()
+      if (!this.all.has(id)) throw new HttpError(404, 'This chat no longer exists')
+      if (this.closing) throw new HttpError(503, 'Agent UI is shutting down')
+    } catch (error) {
+      await Promise.all(images.map((i) => this.store.deleteImage(i.path)))
+      throw error
+    }
+    this.start(c, agent, { command, cwd, env }, text, images)
+  }
+
+  imageFile(id: string, name: string): string {
+    this.require(id)
+    const file = this.store.imageFile(id, name)
+    if (!file) throw new HttpError(404, 'This image no longer exists')
+    return file
+  }
+
+  stop(id: string): void {
+    this.require(id)
+    const running = this.turns.get(id)
+    if (!running || running.stopped) return
+    running.stopped = true
+    running.process?.stop()
+  }
+
+  reply(id: string, requestId: string, input: Record<string, unknown>): void {
+    const c = this.require(id)
+    const running = this.turns.get(id)
+    const messages = running ? [running.message] : c.messages
+    const part = messages.flatMap((m) => m.parts).find((p) => p.type === 'permission' && p.id === requestId)
+    if (part?.type !== 'permission') throw new HttpError(404, 'This request no longer exists')
+    if (part.status !== 'pending' || !running || running.stopped) throw new HttpError(409, 'This request was already answered or has expired')
+    const { decision, answers } = input
+    if (decision !== 'allow' && decision !== 'always' && decision !== 'deny') throw new HttpError(400, 'Choose allow, always or deny')
+    if (decision === 'always' && !part.canAlways) throw new HttpError(400, 'This request can only be allowed once')
+    if (part.questions && decision !== 'deny') {
+      if (!answers || typeof answers !== 'object' || Array.isArray(answers) || !Object.keys(answers).length ||
+        !Object.values(answers).every((a) => typeof a === 'string')) throw new HttpError(400, 'Answer the question first')
+    }
+    const sent = running.turn?.reply?.(part, { decision, answers } as PermissionReply) ?? false
+    this.upsert(c, running.message, { ...part, status: !sent ? 'expired' : decision === 'deny' ? 'denied' : 'allowed' })
+    if (!sent) throw new HttpError(409, 'The agent is no longer waiting for this answer')
+  }
+
+  // --- terminal sessions
+
+  async terminalSessions(agentId: string): Promise<TerminalSession[]> {
+    const agent = await this.agents.get(agentId)
+    if (!agent.hasHistory) return []
+    const history = await import('./history/index.ts')
+    const sessions = await history.listSessions(agent)
+    return sessions.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 200).map((s) => {
+      const existing = this.bySession(agent.id, s.sessionId)
+      return existing ? { ...s, conversationId: existing.id } : s
+    })
+  }
+
+  private bySession(agentId: string, sessionId: string): StoredConversation | undefined {
+    return [...this.all.values()].find((c) => c.agentId === agentId && c.sessionId === sessionId)
+  }
+
+  async importSession(input: Record<string, unknown>): Promise<Conversation> {
+    const agent = await this.agents.get(input.agentId)
+    const { sessionId } = input
+    if (!agent.hasHistory || typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) throw new HttpError(400, 'Choose a session')
+    const history = await import('./history/index.ts')
+    const loaded = await history.loadSession(agent, sessionId)
+    const existing = this.bySession(agent.id, sessionId) // checked after loading: a double click must not import twice
+    if (existing) {
+      if (loaded) await this.catchUp(existing, loaded)
+      return this.get(existing.id)
+    }
+    if (!loaded) throw new HttpError(404, 'This session was not found')
+    return this.add({
+      title: titleFrom(loaded.title) || 'Terminal session', titled: true, agentId: agent.id, cwd: loaded.cwd, sessionId,
+      updatedAt: loaded.updatedAt, messages: loaded.messages, tokens: null, model: agent.defaultModel, effort: '', permissionMode: checkMode(agent, undefined),
+    })
+  }
+
+  /** The chat went on in the terminal since: show those messages too. */
+  private async catchUp(c: StoredConversation, loaded: { updatedAt: number; messages: Message[] }): Promise<void> {
+    const prompts = (messages: Message[]) => messages.filter((m) => m.role === 'user').length
+    if (this.turns.has(c.id) || prompts(loaded.messages) <= prompts(c.messages)) return
+    c.messages = loaded.messages
+    c.updatedAt = loaded.updatedAt
+    await this.flush(c.id)
+    this.publish(c.id, { type: 'snapshot', conversation: this.get(c.id) })
+  }
+
+  // --- running a turn
+
+  private start(c: StoredConversation, agent: Agent, target: { command: string; cwd: string; env: Record<string, string> }, prompt: string, images: (TurnImage & { url: string })[]): void {
+    const history = c.messages.slice()
+    const now = Date.now()
+    const user: Message = { id: randomUUID(), role: 'user', parts: [
+      ...images.map((i, n): Part => ({ type: 'image', id: `image-${n}`, url: i.url })),
+      ...(prompt.trim() ? [{ type: 'text' as const, id: 'text', text: prompt }] : []),
+    ], createdAt: now, status: 'done' }
+    const message: Message = { id: randomUUID(), role: 'assistant', parts: [], createdAt: now, status: 'streaming' }
+    c.messages.push(user, message)
+    c.updatedAt = now
+    if (!c.titled) {
+      c.title = titleFrom(prompt) || 'Image'
+      c.titled = true
+    }
+
+    const running: RunningTurn = { message, stopped: false, done: Promise.resolve() }
+    this.turns.set(c.id, running)
+    this.publish(c.id, { type: 'message.added', message: user })
+    this.publish(c.id, { type: 'message.added', message })
+    this.publishSummary(c)
+    void this.flush(c.id)
+    running.done = this.run(c, agent, target, prompt, images, history, running)
+      .catch((error: Error) => {
+        console.error(error)
+        return error.message
+      })
+      .then((failure) => this.finish(c, running, failure))
+  }
+
+  /** Resolves with '' when all went well, otherwise with the error; the caller shows it if it isn't shown yet. */
+  private async run(
+    c: StoredConversation, agent: Agent, target: { command: string; cwd: string; env: Record<string, string> },
+    prompt: string, images: TurnImage[], history: Message[], running: RunningTurn,
+  ): Promise<string> {
+    const { message } = running
+    let failure = ''
+    const sink: TurnSink = {
+      session: (id) => {
+        if ((id && !SESSION_ID.test(id)) || c.sessionId === id) return
+        c.sessionId = id
+        this.save(c.id)
+        this.publishSummary(c)
+      },
+      tokens: (total) => { c.tokens = total }, // published and saved when the turn ends
+      upsert: (part) => this.upsert(c, message, part),
+      delta: (type, partId, text) => {
+        const part = message.parts.find((p) => p.id === partId)
+        if (!part) return this.upsert(c, message, { type, id: partId, text })
+        if (!text || part.type !== type) return
+        part.text += text
+        this.publish(c.id, { type: 'part.delta', messageId: message.id, partId, text })
+        this.save(c.id)
+      },
+      get: (partId) => message.parts.find((p) => p.id === partId),
+      fail: (text) => { failure ||= text },
+      send: (value) => running.process?.write(`${JSON.stringify(value)}\n`) ?? false,
+      endInput: () => running.process?.endInput(),
+    }
+
+    const mcp = this.mcp.launch(agent)
+    let turn: Turn
+    try {
+      turn = ADAPTERS[agent.kind]({ agent, model: c.model, effort: c.effort, permissionMode: c.permissionMode, sessionId: c.sessionId, prompt, images, history, mcpArgs: mcp.args }, sink)
+    } catch (error) {
+      return (error as Error).message
+    }
+    running.turn = turn
+    const child = runProcess({ ...target, env: { ...target.env, ...mcp.env }, args: turn.args, onStdout: turn.onStdout })
+    running.process = child
+    if (turn.stdin) child.write(turn.stdin)
+    if (!turn.interactive) child.endInput()
+
+    const result = await child.done
+    if (result.spawnError) return `${agent.name} could not be started: ${result.spawnError}`
+    turn.onEnd(result.stderr)
+    if (failure) return failure
+    const details = result.stderr.split('\n').slice(-15).join('\n').slice(-2000)
+    if (result.code !== 0) {
+      const how = result.signal ? `was ended by ${result.signal}` : `exited with code ${result.code}`
+      return `${agent.name} ${how}.${details ? `\n\n${details}` : ''}`
+    }
+    return message.parts.length ? '' : `${agent.name} ended without a reply.${details ? `\n\n${details}` : ''}`
+  }
+
+  private async finish(c: StoredConversation, running: RunningTurn, failure: string): Promise<void> {
+    const { message } = running
+    const status: MessageStatus = running.stopped ? 'stopped' : failure ? 'error' : 'done'
+    for (const part of [...message.parts]) {
+      const settled = settledPart(part, status)
+      if (settled !== part) this.upsert(c, message, settled)
+    }
+    if (status === 'error' && !message.parts.some((p) => p.type === 'error' && p.text === failure)) {
+      this.upsert(c, message, { type: 'error', id: 'error', text: failure })
+    }
+    message.status = status
+    c.updatedAt = Date.now()
+    this.turns.delete(c.id)
+    this.publish(c.id, { type: 'message.status', messageId: message.id, status })
+    this.publishSummary(c)
+    await this.flush(c.id)
+  }
+
+  private upsert(c: StoredConversation, message: Message, part: Part): void {
+    const index = message.parts.findIndex((p) => p.id === part.id)
+    if (index < 0) message.parts.push(part)
+    else message.parts[index] = part
+    this.publish(c.id, { type: 'part.upsert', messageId: message.id, part })
+    if (part.type === 'permission') this.publishSummary(c)
+    this.save(c.id)
+  }
+
+  // --- saving
+
+  private save(id: string): void {
+    if (this.saveTimers.has(id) || !this.all.has(id)) return
+    this.saveTimers.set(id, setTimeout(() => void this.flush(id), SAVE_EVERY_MS))
+  }
+
+  private async flush(id: string): Promise<void> {
+    clearTimeout(this.saveTimers.get(id))
+    this.saveTimers.delete(id)
+    try {
+      await this.store.saveConversation(id, () => this.all.get(id))
+    } catch (error) {
+      console.error(`Could not save a conversation: ${(error as Error).message}`)
+    }
+  }
+
+  async close(): Promise<void> {
+    this.closing = true
+    const running = [...this.turns]
+    for (const [id] of running) if (this.all.has(id)) this.stop(id)
+    await Promise.all(running.map(([, turn]) => turn.done))
+    await Promise.all([...this.saveTimers.keys()].map((id) => this.flush(id)))
+  }
+}
+
+/** Nothing stays "running" or "pending" once the turn is over. */
+function settledPart(part: Part, status: MessageStatus): Part {
+  if (part.type === 'permission' && part.status === 'pending') return { ...part, status: 'expired' }
+  if (part.type === 'tool' && part.status === 'running') return { ...part, status: status === 'done' ? 'done' : 'error' }
+  return part
+}
