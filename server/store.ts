@@ -1,0 +1,156 @@
+import { randomUUID } from 'node:crypto'
+import { chmod, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import path from 'node:path'
+import type { Conversation } from '../shared/types.ts'
+
+/** What is kept on disk. `running` and `resumeCommand` are derived. */
+export type StoredConversation = Omit<Conversation, 'running' | 'waiting' | 'resumeCommand'> & {
+  /** The title is final: taken from the first message, imported, or set by the user. */
+  titled: boolean
+}
+
+const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+const IMAGE_NAME = /^[0-9a-f-]{36}\.(png|jpg|gif|webp)$/
+export const isConversationId = (id: string): boolean => ID.test(id)
+
+const str = (v: unknown): v is string => typeof v === 'string'
+const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+
+function isStored(v: any): v is StoredConversation {
+  return !!v && typeof v === 'object' && [v.id, v.title, v.agentId, v.model, v.permissionMode, v.cwd, v.sessionId].every(str) &&
+    num(v.createdAt) && num(v.updatedAt) && Array.isArray(v.messages) &&
+    v.messages.every((m: any) => m && str(m.id) && (m.role === 'user' || m.role === 'assistant') &&
+      Array.isArray(m.parts) && m.parts.every((p: any) => p && str(p.id) && str(p.type)))
+}
+
+type ListName = 'agents' | 'hidden-agents' | 'mcp-servers'
+
+export class Store {
+  readonly dir: string
+  /** For Claude's --mcp-config. A file, because the servers' keys must not show up in a command line. */
+  readonly mcpConfigFile: string
+  private readonly conversationsDir: string
+  private readonly imagesDir: string
+  private readonly queues = new Map<string, Promise<void>>()
+
+  constructor(dir = process.env.AGENT_UI_HOME || path.join(homedir(), '.agent-ui')) {
+    this.dir = path.resolve(dir)
+    this.conversationsDir = path.join(this.dir, 'conversations')
+    this.mcpConfigFile = path.join(this.dir, 'mcp-claude.json')
+    this.imagesDir = path.join(this.dir, 'images')
+  }
+
+  async init(): Promise<void> {
+    for (const dir of [this.dir, this.conversationsDir, this.imagesDir]) {
+      await mkdir(dir, { recursive: true, mode: 0o700 })
+      await chmod(dir, 0o700)
+    }
+  }
+
+  async loadConversations(): Promise<StoredConversation[]> {
+    const out: StoredConversation[] = []
+    for (const name of await readdir(this.conversationsDir)) {
+      if (!name.endsWith('.json') || !isConversationId(name.slice(0, -5))) continue
+      try {
+        const value: unknown = JSON.parse(await readFile(path.join(this.conversationsDir, name), 'utf8'))
+        if (!isStored(value) || value.id !== name.slice(0, -5)) throw new Error('unexpected content')
+        value.effort ??= '' // saved before thinking levels existed
+        value.tokens ??= null
+        out.push(value)
+      } catch (error) {
+        console.warn(`Skipping unreadable conversation ${name}: ${(error as Error).message}`)
+      }
+    }
+    return out
+  }
+
+  /** `value` is read when the write begins, so queued saves always write the latest state. */
+  saveConversation(id: string, value: () => StoredConversation | undefined): Promise<void> {
+    const file = this.file(id)
+    return this.enqueue(file, async () => {
+      const current = value()
+      if (current) await writeAtomic(file, JSON.stringify(current))
+    })
+  }
+
+  deleteConversation(id: string): Promise<void> {
+    const file = this.file(id)
+    return this.enqueue(file, async () => {
+      await rm(file, { force: true })
+      await rm(path.join(this.imagesDir, id), { recursive: true, force: true })
+    })
+  }
+
+  /** Null for anything that is not a name given by saveImage. */
+  imageFile(id: string, name: string): string | null {
+    return isConversationId(id) && IMAGE_NAME.test(name) ? path.join(this.imagesDir, id, name) : null
+  }
+
+  async saveImage(id: string, extension: string, data: Buffer): Promise<{ name: string; path: string }> {
+    const name = `${randomUUID()}.${extension}`
+    const file = this.imageFile(id, name)
+    if (!file) throw new Error('Invalid image')
+    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+    await writeFile(file, data, { mode: 0o600 })
+    return { name, path: file }
+  }
+
+  async deleteImage(file: string): Promise<void> {
+    await rm(file, { force: true })
+  }
+
+  async loadList(name: ListName): Promise<unknown[]> {
+    const file = path.join(this.dir, `${name}.json`)
+    let text: string
+    try {
+      text = await readFile(file, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    }
+    try {
+      const value: unknown = JSON.parse(text)
+      if (Array.isArray(value)) return value
+    } catch {}
+    // Keep it: the next save would otherwise overwrite what the user had.
+    const kept = `${file}.corrupt-${Date.now()}`
+    await rename(file, kept)
+    console.warn(`${name}.json could not be read. It was moved to ${kept}`)
+    return []
+  }
+
+  saveList(name: ListName, list: unknown[]): Promise<void> {
+    const file = path.join(this.dir, `${name}.json`)
+    const text = JSON.stringify(list, null, 2)
+    return this.enqueue(file, () => writeAtomic(file, text))
+  }
+
+  saveMcpConfig(value: unknown): Promise<void> {
+    return this.enqueue(this.mcpConfigFile, () => writeAtomic(this.mcpConfigFile, JSON.stringify(value)))
+  }
+
+  private file(id: string): string {
+    if (!isConversationId(id)) throw new Error('Invalid conversation id')
+    return path.join(this.conversationsDir, `${id}.json`)
+  }
+
+  private enqueue(key: string, job: () => Promise<void>): Promise<void> {
+    const run = (this.queues.get(key) ?? Promise.resolve()).catch(() => {}).then(job)
+    this.queues.set(key, run)
+    const clear = () => { if (this.queues.get(key) === run) this.queues.delete(key) }
+    run.then(clear, clear)
+    return run
+  }
+}
+
+async function writeAtomic(file: string, text: string): Promise<void> {
+  const tmp = `${file}.${randomUUID()}.tmp`
+  try {
+    await writeFile(tmp, text, { mode: 0o600 })
+    await rename(tmp, file)
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {})
+    throw error
+  }
+}
