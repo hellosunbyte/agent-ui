@@ -1,0 +1,21 @@
+.voice { width: 100%; padding: 12px 10px 8px 16px; border: 1px solid var(--line-strong); border-radius: 26px; background: var(--bg-raised); box-shadow: 0 2px 10px light-dark(#0000000d, #0003); }
+.voice-main { display: flex; align-items: center; gap: 12px; }
+.voice-status { flex: 1; min-width: 0; max-height: 96px; overflow-y: auto; overflow-wrap: anywhere; }
+.voice-foot { display: flex; align-items: center; gap: 8px; margin: 8px 0 0 -8px; }
+.voice-foot small { flex: 1; font-size: 12px; line-height: 1.35; }
+.voice-foot .pill { flex: none; }
+.voice-orb { display: flex; align-items: center; justify-content: center; gap: 3px; flex: none; width: 40px; height: 40px; border-radius: 50%; background: var(--active); color: var(--text-2); }
+.voice-orb i { width: 3px; height: 6px; border-radius: 2px; background: currentColor; }
+.voice-orb.listening { background: light-dark(#e3efff, #1d3557); color: var(--link); }
+.voice-orb.speaking { background: light-dark(#e6f7ea, #1b3a25); color: var(--green); }
+.voice-orb.waiting { background: var(--amber-bg); color: var(--amber); }
+.voice-orb:is(.listening, .speaking) i { animation: voice 1s ease-in-out infinite; }
+.voice-orb.thinking i { animation: blink 1.2s infinite; }
+.voice-orb i:nth-child(2) { animation-delay: .15s; }
+.voice-orb i:nth-child(3) { animation-delay: .3s; }
+.voice-orb i:nth-child(4) { animation-delay: .45s; }
+@keyframes voice { 50% { height: 18px; } }
+.icon-btn.recording, .icon-btn.recording:hover:not(:disabled) { background: var(--red-bg); color: var(--red); }
+@media (max-width: 767px) {
+  .composer-bar .pill.has-icon .ellipsis { display: none; }
+}

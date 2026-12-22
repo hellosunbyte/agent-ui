@@ -1,0 +1,27 @@
+.usage-btn b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.usage-all { display: inline-flex; gap: 10px; }
+.usage-top { display: none; }
+.usage-btn .raised, .usage-btn.raised svg, .usage-window.raised b { color: var(--amber); }
+.usage-btn .high, .usage-btn.high svg, .usage-window.high b { color: var(--red); }
+.usage-panel { position: fixed; inset: 54px 12px auto auto; width: min(340px, calc(100vw - 24px)); max-height: calc(100vh - 70px); overflow: auto; margin: 0; padding: 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--bg-raised); color: var(--text); box-shadow: var(--shadow); font-size: 14px; }
+.usage-panel header { display: flex; gap: 8px; margin-bottom: 14px; }
+.usage-panel header .grow { min-width: 0; }
+.usage-panel header .hint { font-size: 13px; overflow-wrap: anywhere; }
+.usage-panel h2 { font-size: 15px; font-weight: 600; }
+.usage-panel h3 { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+.usage-panel b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.usage-window { margin-bottom: 14px; }
+.usage-window > div:first-child, .usage-chat p { display: flex; justify-content: space-between; gap: 12px; }
+.usage-bar { height: 6px; margin: 6px 0 4px; border-radius: 3px; background: var(--active); overflow: hidden; }
+.usage-bar i { display: block; height: 100%; border-radius: 3px; background: var(--link); }
+.usage-window.raised .usage-bar i { background: var(--amber); }
+.usage-window.high .usage-bar i { background: var(--red); }
+.usage-chat { padding-top: 12px; margin-top: 2px; border-top: 1px solid var(--line); }
+.usage-panel small { display: block; font-size: 12px; }
+.usage-checked { margin-top: 12px; }
+.turning { animation: spin .8s linear infinite; }
+@media (max-width: 767px) {
+  .usage-btn { padding: 0 8px; height: 40px; }
+  .usage-all { display: none; }
+  .usage-top { display: inline; }
+}
