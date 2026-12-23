@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import path from 'node:path'
 import type { DirectoryListing } from '../shared/types.ts'
 import { Agents } from './agents.ts'
+import { isPicture } from './artifacts.ts'
 import { Conversations, resolveDirectory } from './conversations.ts'
 import { HttpError, guard, readJson, sendDownload, sendImage, sendJson, serveStatic } from './http.ts'
 import { Mcp } from './mcp.ts'
@@ -71,8 +72,13 @@ export async function createApp(options: { distDir: string; home?: string }): Pr
       case 'POST conversations/:id/stop': conversations.stop(id); return json(ok)
       case 'POST conversations/:id/permissions/:id': conversations.reply(id, extra, await readJson(req)); return json(ok)
       case 'GET conversations/:id/images/:id': return sendImage(res, conversations.imageFile(id, extra))
-      case 'GET conversations/:id/files/:id': return sendDownload(res, await conversations.file(id, extra))
+      case 'GET conversations/:id/files/:id': {
+        const file = await conversations.file(id, extra)
+        return url.searchParams.has('view') && isPicture(file) ? sendImage(res, file) : sendDownload(res, file)
+      }
       case 'GET conversations/:id/events': return events(req, res, id)
+      case 'GET workspaces': return json(await conversations.workspaces())
+      case 'DELETE workspaces/:id': await conversations.clearWorkspace(id); return json(ok)
       case 'GET directories': return json(await directories(url.searchParams.get('path')))
       default: throw new HttpError(404, 'Not found')
     }

@@ -15,7 +15,13 @@ export const storage = {
   },
 }
 
-export interface Choice { model?: string; effort?: string; mode?: string }
+export interface Choice {
+  model?: string
+  effort?: string
+  mode?: string
+  /** The mode for chats without a folder, where there is less to protect. */
+  workspaceMode?: string
+}
 
 export function rememberedChoice(agentId: string): Choice {
   try {

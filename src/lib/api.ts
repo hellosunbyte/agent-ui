@@ -1,6 +1,6 @@
 import type {
   Agent, AgentInput, AgentUsage, Conversation, ConversationSummary, CreateConversation, DirectoryListing,
-  McpInput, McpServer, McpStatus, PermissionMode, PermissionReply, SendMessage, TerminalSession,
+  McpInput, McpServer, McpStatus, PermissionMode, PermissionReply, SendMessage, TerminalSession, Workspace,
 } from '../../shared/types.ts'
 
 export class ApiError extends Error {
@@ -68,5 +68,7 @@ export const api = {
   terminalSessions: (agentId: string) => request<TerminalSession[]>('GET', `/terminal-sessions?agentId=${enc(agentId)}`),
   importSession: (agentId: string, sessionId: string) =>
     request<Conversation>('POST', '/terminal-sessions/import', { agentId, sessionId }),
+  workspaces: () => request<Workspace[]>('GET', '/workspaces'),
+  clearWorkspace: (id: string) => request<{ ok: true }>('DELETE', `/workspaces/${enc(id)}`),
   directories: (path?: string) => request<DirectoryListing>('GET', `/directories${path ? `?path=${enc(path)}` : ''}`),
 }

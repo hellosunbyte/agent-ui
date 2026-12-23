@@ -3,6 +3,7 @@ import { AgentsDialog } from './components/AgentsDialog.tsx'
 import { ChatView } from './components/ChatView.tsx'
 import { McpDialog } from './components/McpDialog.tsx'
 import { NewChat } from './components/NewChat.tsx'
+import { SettingsDialog } from './components/SettingsDialog.tsx'
 import { Sidebar } from './components/Sidebar.tsx'
 import { TerminalDialog } from './components/TerminalDialog.tsx'
 import { Toasts } from './components/Toasts.tsx'
@@ -13,7 +14,7 @@ import { isNarrow, openNewChat, useRoute } from './lib/util.ts'
 export function App() {
   const data = useAppData()
   const id = useRoute()
-  const [dialog, setDialog] = useState<'' | 'agents' | 'mcp' | 'terminal'>('')
+  const [dialog, setDialog] = useState<'' | 'agents' | 'mcp' | 'terminal' | 'settings'>('')
   const [sidebar, setSidebar] = useState(() => !isNarrow() && storage.get('sidebar') !== 'closed')
   const [newChat, setNewChat] = useState(0) // remounts the new chat screen, which puts the cursor back
   const searchRef = useRef<HTMLInputElement>(null)
@@ -56,6 +57,7 @@ export function App() {
           open={sidebar} currentId={id} searchRef={searchRef}
           onClose={() => showSidebar(false)} onNewChat={startNew} onOpen={closeDrawer}
           onAgents={() => setDialog('agents')} onTerminal={() => setDialog('terminal')} onMcp={() => setDialog('mcp')}
+          onSettings={() => setDialog('settings')}
         />
         {sidebar && <div className="drawer-backdrop" onClick={() => showSidebar(false)} />}
         <main className="main">
@@ -72,6 +74,7 @@ export function App() {
       {dialog === 'agents' && <AgentsDialog onClose={() => setDialog('')} />}
       {dialog === 'mcp' && <McpDialog onClose={() => setDialog('')} />}
       {dialog === 'terminal' && <TerminalDialog onClose={() => setDialog('')} />}
+      {dialog === 'settings' && <SettingsDialog onClose={() => setDialog('')} />}
       <Toasts />
     </AppContext>
   )

@@ -25,8 +25,8 @@ const readUrl = (blob: Blob) => new Promise<string>((resolve, reject) => {
 })
 
 /** Makes the picture small enough to send, and turns other formats (HEIC, TIFF…) into one the models know. */
-async function toImage(file: Blob): Promise<Attachment> {
-  let blob = file
+async function toImage(file: File): Promise<Attachment> {
+  let blob: Blob = file
   const bitmap = await createImageBitmap(file).catch(() => null)
   if (!bitmap) throw new Error("This image can't be opened here. Try a PNG or JPEG.")
   const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height))
@@ -50,7 +50,7 @@ async function toImage(file: Blob): Promise<Attachment> {
   }
   bitmap.close()
   const preview = await readUrl(blob)
-  return { kind: 'image', id: crypto.randomUUID(), preview, mediaType: blob.type as ImageInput['mediaType'], data: preview.slice(preview.indexOf(',') + 1) }
+  return { kind: 'image', id: crypto.randomUUID(), preview, name: file.name, mediaType: blob.type as ImageInput['mediaType'], data: preview.slice(preview.indexOf(',') + 1) }
 }
 
 async function toFile(file: File): Promise<Attachment> {
@@ -67,7 +67,7 @@ export const toAttachment = (file: File): Promise<Attachment> =>
 export function toMessage(text: string, attachments: Attachment[]): SendMessage {
   return {
     text,
-    images: attachments.flatMap((a) => (a.kind === 'image' ? [{ mediaType: a.mediaType, data: a.data }] : [])),
+    images: attachments.flatMap((a) => (a.kind === 'image' ? [{ mediaType: a.mediaType, data: a.data, name: a.name }] : [])),
     files: attachments.flatMap((a) => (a.kind === 'file' ? [{ name: a.name, data: a.data }] : [])),
   }
 }
@@ -89,4 +89,5 @@ export function filesIn(transfer: DataTransfer | null): File[] {
 }
 
 export const formatSize = (bytes: number) =>
-  bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB`
+    : bytes < 1024 ** 3 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${(bytes / 1024 ** 3).toFixed(1)} GB`

@@ -1,9 +1,9 @@
-import { ChevronDown, Folder, PanelLeft } from 'lucide-react'
+import { ChevronDown, Folder, PanelLeft, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { startEffort, startMode, startModel } from '../lib/agents.ts'
 import { api } from '../lib/api.ts'
 import { setAttachmentDraft, toMessage, type Attachment } from '../lib/attachments.ts'
-import { draftKey, recentFolders, rememberChoice, rememberedChoice, rememberFolder, storage } from '../lib/storage.ts'
+import { draftKey, rememberChoice, rememberedChoice, rememberFolder, storage } from '../lib/storage.ts'
 import { toastError } from '../lib/toast.ts'
 import { useApp } from '../lib/useAppData.ts'
 import { folderName, openChat } from '../lib/util.ts'
@@ -18,22 +18,18 @@ export function NewChat({ openSidebar, onAgents }: { openSidebar?: () => void; o
   const agents = useMemo(() => all && all.filter((a) => !a.hidden), [all])
   const [picked, setPicked] = useState(() => storage.get('agent'))
   const [, rerender] = useState(0) // the choices live in localStorage
-  const [cwd, setCwd] = useState(() => recentFolders()[0] ?? '')
+  const [cwd, setCwd] = useState('') // '': none, files are sent in the chat
   const [choosing, setChoosing] = useState(false)
 
   const agent = agents?.find((a) => a.id === picked && a.available) ?? agents?.find((a) => a.available)
   const remembered = agent ? rememberedChoice(agent.id) : {}
   const model = agent ? startModel(agent, remembered.model) : ''
   const effort = agent ? startEffort(agent, model, remembered.effort) : ''
-  const mode = agent ? startMode(agent, remembered.mode) : undefined
+  const mode = agent ? startMode(agent, cwd ? remembered.mode : remembered.workspaceMode ?? 'auto-edit') : undefined
 
   useEffect(() => { document.title = 'Agent UI' }, [])
-  useEffect(() => {
-    if (cwd || !agents) return
-    api.directories().then((d) => setCwd((now) => now || d.path), () => { /* sending asks for it again */ })
-  }, [cwd, agents])
 
-  const remember = (change: { model?: string; effort?: string; mode?: string }) => {
+  const remember = (change: { model?: string; effort?: string; mode?: string; workspaceMode?: string }) => {
     if (agent) rememberChoice(agent.id, change)
     rerender((n) => n + 1)
   }
@@ -41,10 +37,9 @@ export function NewChat({ openSidebar, onAgents }: { openSidebar?: () => void; o
   const send = async (text: string, attachments: Attachment[] = []) => {
     if (!agent) return false
     try {
-      const folder = cwd || (await api.directories()).path
-      const c = await api.create({ agentId: agent.id, cwd: folder, model, effort, permissionMode: mode })
+      const c = await api.create({ agentId: agent.id, cwd, model, effort, permissionMode: mode })
       storage.set('agent', agent.id)
-      rememberFolder(folder)
+      if (cwd) rememberFolder(cwd)
       try {
         await api.send(c.id, toMessage(text, attachments))
       } catch (e) {
@@ -79,7 +74,7 @@ export function NewChat({ openSidebar, onAgents }: { openSidebar?: () => void; o
         <Composer
           id="new" agent={agent} model={model} effort={effort} mode={mode ?? ''} blocked={!agent}
           placeholder={agent ? `Message ${agent.name}` : agents ? 'Add an agent to start' : 'Loading…'}
-          onSend={send} onModel={(m) => remember({ model: m })} onEffort={(e) => remember({ effort: e })} onMode={(m) => remember({ mode: m })}
+          onSend={send} onModel={(m) => remember({ model: m })} onEffort={(e) => remember({ effort: e })} onMode={(m) => remember(cwd ? { mode: m } : { workspaceMode: m })}
         />
         <div className="choices">
           {agents === null ? <span className="skeleton chip-skeleton" /> : agent && (
@@ -93,11 +88,12 @@ export function NewChat({ openSidebar, onAgents }: { openSidebar?: () => void; o
               }))}
             />
           )}
-          <button className="chip" onClick={() => setChoosing(true)} title={cwd || undefined} aria-label={`Folder: ${cwd || 'Home folder'}. Change`}>
-            <Folder size={16} /> <span className="ellipsis">{cwd ? folderName(cwd) : 'Home folder'}</span> <ChevronDown size={14} />
+          <button className="chip" onClick={() => setChoosing(true)} title={cwd || undefined} aria-label={cwd ? `Folder: ${cwd}. Change` : 'Choose a folder'}>
+            <Folder size={16} /> <span className="ellipsis">{cwd ? folderName(cwd) : 'No folder'}</span> <ChevronDown size={14} />
           </button>
+          {cwd && <button className="icon-btn" aria-label="Don't use a folder" title="Don't use a folder" onClick={() => setCwd('')}><X size={16} /></button>}
         </div>
-        <p className="hint center">The agent works with the files in the folder you choose.</p>
+        <p className="hint center">{cwd ? 'The agent works in this folder and saves everything it makes there.' : 'Files the agent makes are sent to you in the chat. To work in a folder instead, choose one.'}</p>
       </div>
       {choosing && (
         <FolderDialog

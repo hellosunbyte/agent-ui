@@ -68,17 +68,20 @@ const MIME: Record<string, string> = {
 export async function sendImage(res: ServerResponse, file: string): Promise<void> {
   const data = await readFile(file).catch(() => null)
   if (!data) throw new HttpError(404, 'This image no longer exists')
-  res.writeHead(200, { 'content-type': MIME[path.extname(file)], 'content-length': data.length, 'cache-control': 'private, max-age=31536000, immutable' })
+  res.writeHead(200, {
+    'content-type': MIME[path.extname(file).toLowerCase()], 'content-length': data.length, 'cache-control': 'private, max-age=31536000, immutable',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox", // an SVG can hold scripts
+  })
   res.end(data)
 }
 
 /** Always as a download: a page opened from here could otherwise use this server's API. */
 export async function sendDownload(res: ServerResponse, file: string): Promise<void> {
-  const data = await readFile(file).catch(() => null)
-  if (!data) throw new HttpError(404, 'This file no longer exists')
+  const info = await stat(file).catch(() => null)
+  if (!info?.isFile()) throw new HttpError(404, 'This file no longer exists')
   const name = encodeURIComponent(path.basename(file)).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)
-  res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': data.length, 'content-disposition': `attachment; filename*=UTF-8''${name}`, 'cache-control': 'no-store' })
-  res.end(data)
+  res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': info.size, 'content-disposition': `attachment; filename*=UTF-8''${name}`, 'cache-control': 'no-store' })
+  sendStream(res, file)
 }
 
 export async function serveStatic(req: IncomingMessage, res: ServerResponse, root: string, pathname: string): Promise<void> {
@@ -101,6 +104,10 @@ export async function serveStatic(req: IncomingMessage, res: ServerResponse, roo
     'cache-control': decoded.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
   })
   if (req.method === 'HEAD') { res.end(); return }
+  sendStream(res, file)
+}
+
+function sendStream(res: ServerResponse, file: string): void {
   const stream = createReadStream(file)
   stream.on('error', () => res.destroy())
   res.on('close', () => stream.destroy())

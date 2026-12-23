@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Stands in for `claude`. What it does depends on the prompt.
 import { spawn } from 'node:child_process'
-import { appendFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const log = (value) => process.env.FAKE_LOG && appendFileSync(process.env.FAKE_LOG, `${JSON.stringify(value)}\n`)
@@ -90,7 +91,16 @@ createInterface({ input: process.stdin }).on('line', (text) => {
   log({ stdin: line })
   if (line.type === 'user') {
     out({ type: 'system', subtype: 'init', session_id: session })
-    const action = actions[line.message.content.split(' ')[0]]
+    const { content } = line.message
+    const prompt = typeof content === 'string' ? content : content.find((b) => b.type === 'text')?.text ?? ''
+    const files = /^write (\{.*\})/.exec(prompt)?.[1]
+    if (files) {
+      for (const [name, text] of Object.entries(JSON.parse(files))) {
+        mkdirSync(dirname(name), { recursive: true })
+        writeFileSync(name, text)
+      }
+    }
+    const action = actions[prompt.split(' ')[0]]
     if (action) action()
     else { full('m1', [{ type: 'text', text: `echo: ${line.message.content}` }]); result() }
   } else if (line.request?.subtype === 'initialize') {
