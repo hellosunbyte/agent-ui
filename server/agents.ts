@@ -11,6 +11,7 @@ import type { Store } from './store.ts'
 const CLAUDE_MODES: PermissionModeOption[] = [
   { id: 'ask', label: 'Ask first', description: 'Asks you before editing files or running commands, except those your Claude settings already allow.' },
   { id: 'auto-edit', label: 'Edit files freely', description: 'Edits files in the folder without asking. Still asks before other commands.' },
+  { id: 'auto', label: 'Auto', description: 'Claude checks each action itself: safe ones run without asking, risky ones are blocked or you are asked. It can make mistakes.' },
   { id: 'plan', label: 'Plan only', description: 'Reads and proposes a plan. Asks you before it starts making changes.' },
   { id: 'full', label: 'Full access', description: 'Never asks. Can run any command and change or delete any file your user account can, not only in this folder. There is no sandbox.' },
 ]

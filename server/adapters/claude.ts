@@ -3,7 +3,7 @@ import type { Adapter } from './types.ts'
 import { capOutput, contentText, jsonLines, toolTitle } from './util.ts'
 import type { Json } from './util.ts'
 
-const MODES = { ask: 'manual', 'auto-edit': 'acceptEdits', plan: 'plan', full: 'bypassPermissions' } as const
+const MODES = { ask: 'manual', 'auto-edit': 'acceptEdits', auto: 'auto', plan: 'plan', full: 'bypassPermissions' } as const
 const SESSION_GONE = /No conversation found with session ID/i
 export const SESSION_GONE_TEXT =
   'The CLI no longer has this session. Send your message again to start a fresh one: it will not remember the messages above.'

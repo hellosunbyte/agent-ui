@@ -264,6 +264,14 @@ test('claude: permission allow, always, deny, questions, cancel, unknown request
   assert.equal(answer().subtype, 'error')
 })
 
+test('claude: auto mode is passed on, and only claude has it', async () => {
+  const c = await start('claude-default', { permissionMode: 'auto' })
+  await say(c.id, 'hello')
+  const { args } = logged().filter((l) => l.args).at(-1)
+  assert.equal(args[args.indexOf('--permission-mode') + 1], 'auto')
+  await api('POST', 'conversations', { agentId: 'codex', cwd: work, permissionMode: 'auto' }, [400])
+})
+
 test('claude: failures are shown once, and a lost session starts afresh', async () => {
   const c = await start('claude-default')
   const error = await say(c.id, 'error')

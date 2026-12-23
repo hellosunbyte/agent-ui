@@ -1,7 +1,7 @@
 // The contract between server/ and src/. Change it only in agreement with both sides.
 
 export type AgentKind = 'claude' | 'codex' | 'generic'
-export type PermissionMode = 'ask' | 'auto-edit' | 'plan' | 'full'
+export type PermissionMode = 'ask' | 'auto-edit' | 'auto' | 'plan' | 'full'
 
 export interface PermissionModeOption {
   id: PermissionMode

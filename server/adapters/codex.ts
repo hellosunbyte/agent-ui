@@ -7,7 +7,7 @@ import { capOutput, contentText, jsonLines, oneLine } from './util.ts'
 import type { Json } from './util.ts'
 import { SESSION_GONE_TEXT } from './claude.ts'
 
-const SANDBOX = { ask: 'read-only', plan: 'read-only', 'auto-edit': 'workspace-write', full: 'danger-full-access' } as const
+const SANDBOX = { ask: 'read-only', plan: 'read-only', auto: 'read-only', 'auto-edit': 'workspace-write', full: 'danger-full-access' } as const
 const SESSION_GONE = /no rollout found|(thread|session|conversation) not found/i
 
 /** `/bin/zsh -lc 'echo hi'` -> `echo hi` */
