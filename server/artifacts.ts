@@ -17,7 +17,7 @@ export const WORKSPACE_INSTRUCTIONS = [
 /** Relative path, with forward slashes -> something that differs once the file was written to. */
 export type Snapshot = Map<string, string>
 
-const MAX_FILES = 20_000
+export const MAX_FILES = 20_000
 const MAX_ZIP = 200 * 1024 * 1024
 const MAX_SEPARATE = 10
 const SKIPPED = new Set(['node_modules', '__pycache__', 'venv', '__MACOSX', '.DS_Store'])
@@ -34,26 +34,43 @@ function isCode(file: string): boolean {
   return !extension || CODE.has(extension)
 }
 
-/** Hidden folders, installed packages and links are left out. */
+/** What compilers leave behind: the folder, and the file next to it that shows it is theirs. */
+const BUILT: Record<string, RegExp> = {
+  target: /^(Cargo\.toml|pom\.xml)$/,
+  build: /^(build\.gradle(\.kts)?|CMakeLists\.txt|pubspec\.yaml)$/,
+  obj: /\.(cs|fs|vb)proj$/,
+  bin: /\.(cs|fs|vb)proj$/,
+}
+
+export async function versionOf(file: string): Promise<string | null> {
+  const info = await stat(file).catch(() => null)
+  return info && `${info.size}:${info.mtimeMs}`
+}
+
+/** Hidden folders, installed packages, build output, Aider's own logs and links are left out. Outer folders come first, in case there are too many files. */
 export async function snapshot(root: string): Promise<Snapshot> {
   const found: Snapshot = new Map()
-  const visit = async (relative: string): Promise<void> => {
-    const entries = await readdir(path.join(root, relative), { withFileTypes: true }).catch(() => [])
-    if (relative && entries.some((e) => e.name === 'pyvenv.cfg')) return // a Python environment of any name
+  const folders = ['']
+  for (const folder of folders) { // grows meanwhile
+    const entries = await readdir(path.join(root, folder), { withFileTypes: true }).catch(() => [])
+    if (folder && entries.some((e) => e.name === 'pyvenv.cfg')) continue // a Python environment of any name
     for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
-      if (SKIPPED.has(e.name) || found.size >= MAX_FILES) continue
-      const name = relative ? `${relative}/${e.name}` : e.name
+      if (SKIPPED.has(e.name) || e.name.startsWith('.aider')) continue
+      const name = folder ? `${folder}/${e.name}` : e.name
       if (e.isDirectory()) {
-        if (!e.name.startsWith('.')) await visit(name)
+        const sign = Object.hasOwn(BUILT, e.name) ? BUILT[e.name] : null
+        if (!e.name.startsWith('.') && !(sign && entries.some((x) => sign.test(x.name)))) folders.push(name)
       } else if (e.isFile()) {
-        const info = await stat(path.join(root, name)).catch(() => null)
-        if (info) found.set(name, `${info.ino}:${info.size}:${info.mtimeMs}`)
+        if (found.size >= MAX_FILES) return found
+        const version = await versionOf(path.join(root, name))
+        if (version) found.set(name, version)
       }
     }
   }
-  await visit('')
   return found
 }
+
+export const changedFiles = (before: Snapshot, now: Snapshot): string[] => [...now.keys()].filter((f) => before.get(f) !== now.get(f))
 
 export interface Delivery {
   /** Sent as they are. */
@@ -65,7 +82,7 @@ export interface Delivery {
 /** One script goes as it is. More of them, or a change inside a project, go as a zip of the whole project, so that it can be run. */
 export function planDelivery(before: Snapshot, now: Snapshot): Delivery {
   const all = [...now.keys()]
-  const changed = all.filter((f) => before.get(f) !== now.get(f))
+  const changed = changedFiles(before, now)
   const code = changed.filter(isCode)
   const folderOf = (f: string) => (f.includes('/') ? f.slice(0, f.indexOf('/')) : '')
   const folders = [...new Set(code.map(folderOf))]
@@ -75,9 +92,24 @@ export function planDelivery(before: Snapshot, now: Snapshot): Delivery {
   if (code.length > 1 || (folder && project.length > 1)) {
     const inZip = (f: string) => (folder ? folderOf(f) === folder : f.includes('/') || /\.(md|txt)$/i.test(f))
     const separate = changed.filter((f) => !isCode(f) && !inZip(f))
-    return separate.length <= MAX_SEPARATE ? { files: separate, zip: { folder, files: project } } : { files: [], zip: { folder: '', files: all } }
+    return separate.length <= MAX_SEPARATE ? { files: separate, zip: { folder, files: project } } : { files: [], zip: { folder: '', files: [...new Set([...project, ...changed])] } }
   }
   return changed.length <= MAX_SEPARATE ? { files: changed, zip: null } : { files: [], zip: { folder: '', files: changed } }
+}
+
+/** For a zip that is not one project folder: leaves out what has nothing to do with the changed files, such as documents the user attached earlier. */
+export async function relatedFiles(root: string, files: string[], changed: string[]): Promise<string[]> {
+  const top = (f: string) => f.split('/')[0].normalize('NFC')
+  const touched = new Set(changed.map(top))
+  const certain = (f: string) => touched.has(top(f)) || (!f.includes('/') && (isCode(f) || /^(readme|requirements|licen[sc]e)/i.test(f)))
+  let code = ''
+  for (const f of files) {
+    if (!certain(f) || !isCode(f)) continue
+    const info = await stat(path.join(root, f)).catch(() => null)
+    if (info && info.size < 1024 * 1024) code += `${await readFile(path.join(root, f), 'utf8').catch(() => '')}\n`
+  }
+  code = code.normalize('NFC')
+  return files.filter((f) => certain(f) || code.includes(top(f)))
 }
 
 export async function makeZip(root: string, files: string[]): Promise<Buffer> {
@@ -101,11 +133,13 @@ export function cleanName(input: unknown): string {
 
 /** The first free one of photo.jpg, photo-2.jpg, photo-3.jpg… */
 export function freeName(name: string, taken: string[]): string {
-  const used = new Set(taken.map((t) => t.toLowerCase())) // on a Mac, Photo.jpg and photo.jpg are the same file
+  // On a Mac, Photo.jpg and photo.jpg are the same file, and so are both ways to write an accented letter.
+  const same = (s: string) => s.normalize('NFC').toLowerCase()
+  const used = new Set(taken.map((t) => same(t)))
   const { name: base, ext } = path.parse(name)
   for (let n = 1; n < 10_000; n++) {
     const next = n === 1 ? name : `${base}-${n}${ext}`
-    if (!used.has(next.toLowerCase())) return next
+    if (!used.has(same(next))) return next
   }
   throw new HttpError(400, `There are too many files called ${name} in this chat`)
 }

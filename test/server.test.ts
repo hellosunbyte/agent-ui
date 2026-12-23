@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import type { Agent, AgentUsage, Conversation, ConversationSummary, Message, Part, ServerEvent } from '../shared/types.ts'
 import { createApp } from '../server/app.ts'
 import type { App } from '../server/app.ts'
-import { freeName, planDelivery } from '../server/artifacts.ts'
+import { freeName, planDelivery, relatedFiles, snapshot } from '../server/artifacts.ts'
 
 // Everything lives in a temporary home, so no real profile, chat or CLI is involved.
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'agent-ui-test-')))
@@ -473,6 +473,81 @@ test('delivery: what goes separately and what goes in a zip', () => {
     files: ['shot.png'], zip: { folder: '', files: ['index.html', 'style.css', 'img/a.png', 'README.md', 'shot.png'] } })
   assert.equal(plan([], Array.from({ length: 11 }, (_, n) => `${n}.png`)).zip?.files.length, 11)
   assert.equal(freeName('a.b.JPG', ['A.b.jpg', 'a.b-2.jpg']), 'a.b-3.JPG')
+})
+
+test('delivery: strangers, build output and logs stay out; outer files are seen first', async () => {
+  const dir = path.join(root, 'plan')
+  const put = (name: string, text = 'x') => { mkdirSync(path.dirname(path.join(dir, name)), { recursive: true }); writeFileSync(path.join(dir, name), text) }
+  for (const f of ['.aider.chat.history.md', 'app/Cargo.toml', 'app/target/debug/app', 'app/.gitignore', 'notes/target/a.txt', 'z.pdf']) put(f)
+  assert.deepEqual([...(await snapshot(dir)).keys()], ['z.pdf', 'app/.gitignore', 'app/Cargo.toml', 'notes/target/a.txt'])
+  put('a.py', 'open("data.csv"); open("img/x.png")')
+  const files = ['a.py', 'b.py', 'old.py', 'README.md', 'data.csv', 'img/x.png', 'scan.pdf', 'other/y.py']
+  assert.deepEqual(await relatedFiles(dir, files, ['a.py', 'b.py']), ['a.py', 'b.py', 'old.py', 'README.md', 'data.csv', 'img/x.png'])
+  assert.equal(freeName('re\u0301sume\u0301.docx', ['r\u00e9sum\u00e9.docx']), 're\u0301sume\u0301-2.docx')
+  rmSync(dir, { recursive: true })
+})
+
+test('no folder: overlapping messages, unreadable and late files, deleted and continued sessions', async () => {
+  const c = await api<Conversation>('POST', 'conversations', { agentId: 'claude-A' })
+  const names = (m: Message) => m.parts.flatMap((p) => (p.type === 'file' ? [p.name] : []))
+  const file = { name: 'report.pdf', data: Buffer.from('mine').toString('base64') }
+  const send = () => raw('POST', `/api/conversations/${c.id}/messages`, { 'content-type': 'application/json' }, JSON.stringify({ text: 'hi', files: [file] }))
+  assert.deepEqual((await Promise.all([send(), send()])).map((r) => r.status).sort(), [202, 409])
+  assert.deepEqual(names((await idle(c.id)).messages.at(-1)!), [])
+  assert.deepEqual(readdirSync(c.cwd), ['report.pdf'])
+
+  // One bad file does not hold back the others, and what is written between turns comes with the next reply.
+  writeFileSync(path.join(c.cwd, 'a.txt'), 'x', { mode: 0 })
+  writeFileSync(path.join(c.cwd, 'b.txt'), 'x')
+  const reply = await say(c.id, 'hello')
+  assert.deepEqual(names(reply), ['b.txt'])
+  assert.match(texts(reply, 'error')[0], /a\.txt/)
+  assert.deepEqual(names(await say(c.id, 'hello')), [])
+
+  // Continued in the terminal: the files stay.
+  const { sessionId } = await read(c.id)
+  const dir = path.join(home, '.claude-A/projects', c.cwd.replace(/[^a-zA-Z0-9]/g, '-').slice(0, 200))
+  mkdirSync(dir, { recursive: true })
+  const row = (n: number, timestamp: string) => JSON.stringify({ type: 'user', uuid: `w${n}`, parentUuid: n ? `w${n - 1}` : null, sessionId, cwd: c.cwd, timestamp, isSidechain: false, userType: 'external', entrypoint: 'cli', message: { role: 'user', content: `prompt ${n}` } })
+  writeFileSync(path.join(dir, `${sessionId}.jsonl`), [0, 1, 2].map((n) => row(n, '2026-01-01T00:00:00.000Z')).concat(row(3, new Date(Date.now() + 1000).toISOString())).join('\n') + '\n')
+  const body = { agentId: 'claude-A', sessionId }
+  // The fake CLI gives every chat the same session id, so other chats with it have to go first.
+  for (const other of await api<ConversationSummary[]>('GET', 'conversations')) if (other.id !== c.id && other.agentId === 'claude-A' && other.sessionId === sessionId) await api('DELETE', `conversations/${other.id}`)
+  const later = await api<Conversation>('POST', 'terminal-sessions/import', body)
+  assert.deepEqual([later.id, later.messages.length, texts(later.messages.at(-1)!)], [c.id, 7, ['prompt 3']])
+  assert.deepEqual(later.messages.flatMap(names), ['report.pdf', 'b.txt'])
+
+  // Deleted, then opened again from the list of terminal sessions.
+  await api('DELETE', `conversations/${c.id}`)
+  const again = await api<Conversation>('POST', 'terminal-sessions/import', body)
+  assert.deepEqual([again.id, again.workspace, again.cwd], [c.id, true, c.cwd])
+  assert.equal((await say(again.id, 'hello')).status, 'done')
+  await api('DELETE', `conversations/${c.id}`)
+})
+
+test('no folder: a project too big for a zip still sends what changed', async () => {
+  const c = await api<Conversation>('POST', 'conversations', { agentId: 'claude-default' })
+  writeFileSync(path.join(c.cwd, 'data.csv'), '')
+  truncateSync(path.join(c.cwd, 'data.csv'), 201 * 1024 * 1024)
+  const reply = await say(c.id, `write ${JSON.stringify({ 'a.py': 'open("data.csv")', 'b.py': 'x' })}`)
+  const [bundle] = reply.parts.flatMap((p) => (p.type === 'file' ? [p] : []))
+  const file = path.join(data, 'files', c.id, bundle.id, bundle.name)
+  assert.deepEqual(execFileSync('unzip', ['-Z1', file], { encoding: 'utf8' }).trim().split('\n'), ['a.py', 'b.py'])
+  assert.match(texts(reply, 'error')[0], /only the files changed/)
+  await api('DELETE', `conversations/${c.id}`)
+})
+
+test('codex keeps the instructions the user has set', async () => {
+  const config = path.join(home, '.codex/config.toml')
+  const old = readFileSync(config, 'utf8')
+  writeFileSync(config, `developer_instructions = "Be brief"\n${old}`)
+  try {
+    const x = await api<Conversation>('POST', 'conversations', { agentId: 'codex' })
+    await say(x.id, 'go')
+    const { args, prompt } = logged().findLast((l) => l.prompt !== undefined)
+    assert.ok(!args.some((a: string) => a.startsWith('developer_instructions')))
+    assert.match(prompt, /^go\n\n\(Note from Agent UI/)
+  } finally { writeFileSync(config, old) }
 })
 
 test('usage: limits per account, tokens per chat', async () => {

@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import path from 'node:path'
 import type { ToolPart } from '../../shared/types.ts'
-import type { Adapter } from './types.ts'
+import type { Adapter, TurnInput } from './types.ts'
 import { capOutput, contentText, jsonLines, oneLine } from './util.ts'
 import type { Json } from './util.ts'
 import { SESSION_GONE_TEXT } from './claude.ts'
@@ -61,10 +64,21 @@ function toolPart(item: Json, finished: boolean): ToolPart | null {
   }
 }
 
+/** The option for our instructions would replace the user's own ones. */
+function hasOwnInstructions(input: TurnInput): boolean {
+  const home = input.agent.env.CODEX_HOME || process.env.CODEX_HOME || path.join(homedir(), '.codex')
+  try {
+    return /^\s*["']?developer_instructions["']?\s*=/m.test(readFileSync(path.join(home, 'config.toml'), 'utf8'))
+  } catch {
+    return false
+  }
+}
+
 export const codex: Adapter = (input, sink) => {
   // Before the other options: -i takes every value up to the next one.
   const options = [...input.images.flatMap((i) => ['-i', i.path]), '--json', '--skip-git-repo-check', '-c', `sandbox_mode="${SANDBOX[input.permissionMode]}"`]
-  if (input.instructions) options.push('-c', `developer_instructions=${JSON.stringify(input.instructions)}`)
+  const inPrompt = input.instructions !== '' && hasOwnInstructions(input)
+  if (input.instructions && !inPrompt) options.push('-c', `developer_instructions=${JSON.stringify(input.instructions)}`)
   options.push(...input.mcpArgs)
   if (input.model) options.push('-m', input.model)
   if (input.effort) options.push('-c', `model_reasoning_effort="${input.effort}"`)
@@ -110,7 +124,7 @@ export const codex: Adapter = (input, sink) => {
 
   return {
     args,
-    stdin: input.prompt.trim() ? input.prompt : 'Look at the attached image.',
+    stdin: (input.prompt.trim() ? input.prompt : 'Look at the attached image.') + (inPrompt ? `\n\n(Note from Agent UI, not from the user: ${input.instructions})` : ''),
     onStdout: lines.push,
     onEnd(stderr) {
       lines.end()

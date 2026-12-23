@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
 import { copyFile, readdir, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type {
@@ -10,7 +11,7 @@ import { generic } from './adapters/generic.ts'
 import type { Adapter, Turn, TurnImage, TurnSink } from './adapters/types.ts'
 import { checkEffort, checkMode, checkModel } from './agents.ts'
 import type { Agents } from './agents.ts'
-import { WORKSPACE_INSTRUCTIONS, cleanName, freeName, isPicture, makeZip, planDelivery, snapshot } from './artifacts.ts'
+import { MAX_FILES, WORKSPACE_INSTRUCTIONS, changedFiles, cleanName, freeName, isPicture, makeZip, planDelivery, relatedFiles, snapshot, versionOf } from './artifacts.ts'
 import type { Snapshot } from './artifacts.ts'
 import { childEnv, expandHome, findCommand, shellQuote } from './env.ts'
 import { HttpError } from './http.ts'
@@ -99,6 +100,8 @@ export class Conversations {
   private readonly mcp: Mcp
   private readonly all = new Map<string, StoredConversation>()
   private readonly turns = new Map<string, RunningTurn>()
+  /** Chats with a message that is being prepared. */
+  private readonly sending = new Set<string>()
   private readonly listeners = new Map<string, Set<Listener>>()
   private readonly saveTimers = new Map<string, NodeJS.Timeout>()
   private closing = false
@@ -242,11 +245,20 @@ export class Conversations {
 
   async send(id: string, input: Record<string, unknown>): Promise<void> {
     const c = this.require(id)
+    if (this.turns.has(id) || this.sending.has(id)) throw new HttpError(409, 'Wait for the current reply to finish, or stop it')
+    this.sending.add(id) // two messages at once would get in each other's way in the workspace
+    try {
+      await this.prepare(c, input)
+    } finally {
+      this.sending.delete(id)
+    }
+  }
+
+  private async prepare(c: StoredConversation, input: Record<string, unknown>): Promise<void> {
+    const { id } = c
     const text = typeof input.text === 'string' ? input.text.replaceAll('\0', '') : ''
     const some = (v: unknown) => Array.isArray(v) && v.length > 0
     if (!text.trim() && !some(input.images) && !some(input.files)) throw new HttpError(400, 'Write a message first')
-    const busy = () => { if (this.turns.has(id)) throw new HttpError(409, 'Wait for the current reply to finish, or stop it') }
-    busy()
     const agent = await this.agents.get(c.agentId)
     const cwd = c.workspace ? await this.store.makeWorkspace(id) : await resolveDirectory(c.cwd)
     const env = childEnv(agent.env)
@@ -269,18 +281,19 @@ export class Conversations {
         // The agent gets copies it can change; the chat keeps showing what was sent.
         for (const { name, path: from } of [...files, ...images.map((image, n) => ({ name: newImages[n].name, path: image.path }))]) {
           const to = path.join(cwd, freeName(name, await readdir(cwd)))
+          await copyFile(from, to, constants.COPYFILE_EXCL)
           placed.push(to)
-          await copyFile(from, to)
         }
-        before = await snapshot(cwd)
+        before = await this.store.loadDelivered(id) ?? await snapshot(cwd)
+        for (const file of placed) before.set(path.basename(file), await versionOf(file) ?? '')
+        await this.store.saveDelivered(id, before)
         request = withAttachments(text, placed.slice(0, files.length), placed.slice(files.length), true)
       } else request = withAttachments(text, files.map((f) => f.path), images.map((i) => i.path), false)
-      // Everything below is synchronous, so two requests cannot both get here.
-      busy()
       if (!this.all.has(id)) throw new HttpError(404, 'This chat no longer exists')
       if (this.closing) throw new HttpError(503, 'Agent UI is shutting down')
     } catch (error) {
       await Promise.all([...placed.map((f) => rm(f, { force: true })), ...images.map((i) => this.store.deleteImage(i.path)), ...files.map((f) => this.store.deleteFile(id, f.id))])
+      if (!this.all.has(id)) await this.store.deleteConversation(id) // deleted meanwhile: leave nothing behind
       throw error
     }
     this.start(c, agent, { command, cwd, env }, text, request, images, files, before)
@@ -350,24 +363,33 @@ export class Conversations {
     if (!agent.hasHistory || typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) throw new HttpError(400, 'Choose a session')
     const history = await import('./history/index.ts')
     const loaded = await history.loadSession(agent, sessionId)
+    const owner = loaded ? await this.store.workspaceOwner(loaded.cwd) : ''
     const existing = this.bySession(agent.id, sessionId) // checked after loading: a double click must not import twice
     if (existing) {
       if (loaded) await this.catchUp(existing, loaded)
       return this.get(existing.id)
     }
     if (!loaded) throw new HttpError(404, 'This session was not found')
+    // From a chat without a folder that was deleted: the CLI only finds the session from the same folder, so take the same id.
+    const id = owner && !this.all.has(owner) ? owner : randomUUID()
+    const mode = owner ? agent.permissionModes.find((m) => m.id === 'auto-edit')?.id : undefined
     return this.add({
-      id: randomUUID(), workspace: false,
-      title: titleFrom(loaded.title) || 'Terminal session', titled: true, agentId: agent.id, cwd: loaded.cwd, sessionId,
-      updatedAt: loaded.updatedAt, messages: loaded.messages, tokens: null, model: agent.defaultModel, effort: '', permissionMode: checkMode(agent, undefined),
+      id, workspace: owner !== '',
+      title: titleFrom(loaded.title) || 'Terminal session', titled: true, agentId: agent.id, cwd: owner ? this.store.workspaceOf(id) : loaded.cwd, sessionId,
+      updatedAt: loaded.updatedAt, messages: loaded.messages, tokens: null, model: agent.defaultModel, effort: '', permissionMode: checkMode(agent, mode),
     })
   }
 
   /** The chat went on in the terminal since: show those messages too. */
   private async catchUp(c: StoredConversation, loaded: { updatedAt: number; messages: Message[] }): Promise<void> {
     const prompts = (messages: Message[]) => messages.filter((m) => m.role === 'user').length
-    if (this.turns.has(c.id) || prompts(loaded.messages) <= prompts(c.messages)) return
-    c.messages = loaded.messages
+    if (this.turns.has(c.id) || this.sending.has(c.id) || prompts(loaded.messages) <= prompts(c.messages)) return
+    if (c.workspace) {
+      // The transcript knows nothing of the files attached to the replies, so keep those and add only what is new.
+      const next = loaded.messages.findIndex((m) => m.role === 'user' && m.createdAt > c.updatedAt)
+      if (next < 0) return
+      c.messages = [...c.messages, ...loaded.messages.slice(next)]
+    } else c.messages = loaded.messages
     c.updatedAt = loaded.updatedAt
     await this.flush(c.id)
     this.publish(c.id, { type: 'snapshot', conversation: this.get(c.id) })
@@ -475,13 +497,33 @@ export class Conversations {
         type: 'file', id: saved.id, name, size, url: `/api/conversations/${c.id}/files/${saved.id}`, ...(isPicture(name) && { picture: true as const }),
       })
     }
-    try {
-      const { files, zip } = planDelivery(before, await snapshot(c.cwd))
-      for (const file of files) await attach(path.posix.basename(file), path.join(c.cwd, file))
-      if (zip) await attach(cleanName(`${zip.folder || c.title.replace(/[/\\:]/g, ' ').replace(/[.…]+$/, '')}.zip`), await makeZip(c.cwd, zip.files))
-    } catch (error) {
-      this.upsert(c, message, { type: 'error', id: 'delivery', text: `Not every file could be sent here. ${(error as Error).message}` })
+    const problems: string[] = []
+    const attempt = async (what: string, job: () => Promise<void>) => {
+      try { await job() } catch (error) { problems.push(`${what}: ${(error as Error).message}`) }
     }
+    const now = await snapshot(c.cwd)
+    const changed = changedFiles(before, now)
+    const { files, zip } = planDelivery(before, now)
+    for (const file of files) await attempt(file, () => attach(path.posix.basename(file), path.join(c.cwd, file)))
+    if (zip) {
+      const name = cleanName(`${zip.folder || c.title.replace(/[/\\:]/g, ' ').replace(/[.…]+$/, '')}.zip`)
+      await attempt(name, async () => {
+        const all = zip.folder ? zip.files : await relatedFiles(c.cwd, zip.files, changed)
+        const fresh = all.filter((f) => changed.includes(f))
+        let data: Buffer
+        try {
+          data = await makeZip(c.cwd, all)
+        } catch (error) {
+          if (fresh.length === all.length) throw error
+          data = await makeZip(c.cwd, fresh)
+          problems.push(`${name} has only the files changed in this reply. ${(error as Error).message}`)
+        }
+        await attach(name, data)
+      })
+    }
+    if (now.size >= MAX_FILES && before.size < MAX_FILES) problems.push(`There are more than ${MAX_FILES} files, so some were not looked at. All are in ${c.cwd}`)
+    if (problems.length) this.upsert(c, message, { type: 'error', id: 'delivery', text: `Not every file could be sent here.\n${problems.join('\n')}` })
+    await this.store.saveDelivered(c.id, now).catch((error: Error) => console.error(`Could not save what was sent: ${error.message}`))
   }
 
   private async finish(c: StoredConversation, running: RunningTurn, failure: string): Promise<void> {

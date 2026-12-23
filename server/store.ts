@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { chmod, copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { Conversation } from '../shared/types.ts'
@@ -141,6 +141,27 @@ export class Store {
       await chmod(file, 0o600)
     } else await writeFile(file, data, { mode: 0o600 })
     return { id: fileId, path: file }
+  }
+
+  /** The state of the workspace after the last delivery. On disk, so that a crash loses no files. */
+  async loadDelivered(id: string): Promise<Map<string, string> | null> {
+    try {
+      return new Map(JSON.parse(await readFile(path.join(this.filesOf(id), 'delivered.json'), 'utf8')) as [string, string][])
+    } catch {
+      return null
+    }
+  }
+
+  async saveDelivered(id: string, files: Map<string, string>): Promise<void> {
+    await mkdir(this.filesOf(id), { recursive: true, mode: 0o700 })
+    await writeAtomic(path.join(this.filesOf(id), 'delivered.json'), JSON.stringify([...files]))
+  }
+
+  /** The chat whose workspace this folder is or was, or ''. */
+  async workspaceOwner(dir: string): Promise<string> {
+    const id = path.basename(dir)
+    const parents = [this.workspacesDir, await realpath(this.workspacesDir).catch(() => '')]
+    return isConversationId(id) && parents.includes(path.dirname(dir)) ? id : ''
   }
 
   async findFile(id: string, fileId: string): Promise<string | null> {
