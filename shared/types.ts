@@ -199,7 +199,9 @@ DELETE /api/mcp/:id                      -> { ok: true }
 GET    /api/conversations                ConversationSummary[]        (newest updatedAt first)
 POST   /api/conversations                CreateConversation -> Conversation
 GET    /api/conversations/:id            Conversation
-PATCH  /api/conversations/:id            { title?, model?, effort?, permissionMode? } -> ConversationSummary
+PATCH  /api/conversations/:id            { title?, model?, effort?, permissionMode?, cwd?, copyFiles? } -> ConversationSummary
+                                         (cwd moves the chat to another folder, '' to a private one; 409 while running.
+                                         copyFiles: also copy the files from the private folder, never over existing ones)
                                          (a new model that lacks the current effort resets it to '')
 DELETE /api/conversations/:id            -> { ok: true }  (stops it; never touches the CLI's own files)
 POST   /api/conversations/:id/messages   SendMessage -> 202 { ok: true }; 409 while running

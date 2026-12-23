@@ -1,4 +1,5 @@
-import { readFile, readdir, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { copyFile, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { HttpError } from './http.ts'
 import { zip } from './zip.ts'
@@ -121,6 +122,30 @@ export async function makeZip(root: string, files: string[]): Promise<Buffer> {
     entries.push({ name, data: await readFile(path.join(root, name)), modified: infos[i].mtime, executable: (infos[i].mode & 0o100) !== 0 })
   }
   return zip(entries)
+}
+
+/** Copies files to a folder that may hold other things: a file or project whose name is taken there gets a new one. All or nothing. */
+export async function copyInto(from: string, files: string[], to: string): Promise<void> {
+  const taken = await readdir(to)
+  const names = new Map<string, string>() // of what is directly in the folder
+  try {
+    for (const file of files) {
+      const [top, ...rest] = file.split('/')
+      let name = names.get(top)
+      if (!name) {
+        name = freeName(top, taken)
+        if (rest.length) await mkdir(path.join(to, name)) // fails if it has appeared meanwhile
+        taken.push(name)
+        names.set(top, name)
+      }
+      const target = path.join(to, name, ...rest)
+      await mkdir(path.dirname(target), { recursive: true })
+      await copyFile(path.join(from, file), target, constants.COPYFILE_EXCL)
+    }
+  } catch (error) {
+    await Promise.all([...names.values()].map((name) => rm(path.join(to, name), { recursive: true, force: true })))
+    throw new HttpError(500, `The files could not be copied, so the folder was not changed. ${(error as Error).message}`)
+  }
 }
 
 /** Safe in a path and in a prompt: no folders, control or direction-changing characters. */

@@ -37,7 +37,8 @@ export const claude: Adapter = (input, sink) => {
   args.push(...input.mcpArgs)
   if (input.model) args.push('--model', input.model)
   if (input.effort) args.push('--effort', input.effort)
-  if (input.sessionId) args.push('--resume', input.sessionId)
+  if (input.sessionFile) args.push('--resume', input.sessionFile, '--fork-session')
+  else if (input.sessionId) args.push('--resume', input.sessionId)
 
   let counter = 0
   let messageId = ''

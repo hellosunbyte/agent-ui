@@ -37,7 +37,7 @@ function Picker({ label, options, value, onChange, icon, lead }: {
   )
 }
 
-export function Composer({ id, agent, model, effort, mode, running = false, waiting = false, last, blocked, placeholder, onSend, onStop, onModel, onEffort, onMode }: {
+export function Composer({ id, agent, model, effort, mode, running = false, waiting = false, last, blocked, placeholder, onSend, onStop, onModel, onEffort, onMode, extra }: {
   /** Conversation id, or 'new': drafts are kept under it. */
   id: string
   agent: Agent | undefined; model: string; effort: string; mode: string
@@ -51,6 +51,8 @@ export function Composer({ id, agent, model, effort, mode, running = false, wait
   /** Resolves to false when it failed; the text then returns to the box. */
   onSend: (text: string, attachments?: Attachment[]) => Promise<boolean>
   onStop?: () => Promise<void>
+  /** One more button for the bar. */
+  extra?: ReactNode
   onModel: (id: string) => void; onEffort: (id: string) => void; onMode: (id: PermissionMode) => void
 }) {
   const [text, setText] = useState(() => storage.get(draftKey(id)))
@@ -208,6 +210,7 @@ export function Composer({ id, agent, model, effort, mode, running = false, wait
           <Picker label="Model" options={modelOptions(agent, model)} value={model} onChange={onModel} />
           <Picker label="Thinking" lead={<Brain size={15} />} options={effortOptions(agent, model)} value={effort} onChange={onEffort} />
         </>}
+        {extra}
         <span className="grow" />
         {dictating && <LanguageMenu lang={dictating} onChange={(l) => void dictate(l)} />}
         <button

@@ -573,6 +573,56 @@ test('working folders: listed with their size, deleted without the chat', async 
   await api('DELETE', `conversations/${c.id}`)
 })
 
+test('moving a chat to another folder: the session goes along, files are copied without replacing any', async () => {
+  const target = path.join(work, 'target')
+  mkdirSync(path.join(target, 'game'), { recursive: true })
+  writeFileSync(path.join(target, 'notes.txt'), 'mine')
+  const c = await api<Conversation>('POST', 'conversations', { agentId: 'claude-A' })
+  await say(c.id, `write ${JSON.stringify({ 'notes.txt': 'made', 'game/a.py': '1', 'game/b.py': '2' })}`)
+  const { sessionId } = await read(c.id)
+  const dir = path.join(home, '.claude-A/projects/moved')
+  mkdirSync(dir, { recursive: true })
+  const stored = path.join(dir, `${sessionId}.jsonl`)
+  writeFileSync(stored, '{}\n')
+  const args = () => logged().filter((l) => l.args).at(-1)
+  const prompt = () => logged().findLast((l) => l.stdin?.type === 'user').stdin.message.content as string
+  const patch = (body: unknown, expected = [200]) => api('PATCH', `conversations/${c.id}`, body, expected)
+
+  await patch({ cwd: path.join(work, 'missing') }, [400])
+  const moved = await patch({ cwd: target, copyFiles: true, permissionMode: 'ask' })
+  assert.deepEqual([moved.cwd, moved.workspace, moved.permissionMode, moved.moved], [target, false, 'ask', undefined])
+  assert.ok(moved.resumeCommand.includes(c.cwd)) // where the session still is
+  assert.deepEqual(readdirSync(target).sort(), ['game', 'game-2', 'notes-2.txt', 'notes.txt'])
+  assert.deepEqual([readFileSync(path.join(target, 'notes.txt'), 'utf8'), readdirSync(path.join(target, 'game-2'))], ['mine', ['a.py', 'b.py']])
+
+  const reply = await say(c.id, `write ${JSON.stringify({ 'new.txt': 'x' })}`)
+  assert.deepEqual(reply.parts.filter((p) => p.type === 'file'), []) // saved there, not attached
+  assert.ok(readdirSync(target).includes('new.txt'))
+  assert.equal(args().cwd, target)
+  assert.deepEqual(args().args.slice(-3), ['--resume', stored, '--fork-session'])
+  assert.ok(!args().args.includes('--append-system-prompt') && args().args.includes(c.cwd))
+  assert.match(prompt(), /moved this chat to another folder/)
+  await say(c.id, 'hello')
+  assert.deepEqual([args().args.slice(-2), prompt()], [['--resume', sessionId], 'hello']) // told only once
+  assert.ok((await read(c.id)).resumeCommand.includes('target'))
+
+  await patch({ cwd: '' })
+  await patch({ cwd: target }) // and back again, before anything was sent
+  await say(c.id, 'hello')
+  assert.equal(prompt(), 'hello')
+  assert.equal((await patch({ cwd: '' })).cwd, c.cwd)
+  assert.deepEqual((await say(c.id, `write ${JSON.stringify({ 'late.txt': 'x' })}`)).parts.flatMap((p) => (p.type === 'file' ? [p.name] : [])), ['late.txt'])
+
+  await api('POST', `conversations/${c.id}/messages`, { text: 'permission' })
+  await patch({ cwd: target }, [409])
+  await api('POST', `conversations/${c.id}/stop`)
+  await idle(c.id)
+  await api('DELETE', `conversations/${c.id}`)
+  assert.ok(readdirSync(target).includes('new.txt')) // the user's folder is never touched
+  rmSync(target, { recursive: true })
+  rmSync(dir, { recursive: true })
+})
+
 test('codex keeps the instructions the user has set', async () => {
   const config = path.join(home, '.codex/config.toml')
   const old = readFileSync(config, 'utf8')

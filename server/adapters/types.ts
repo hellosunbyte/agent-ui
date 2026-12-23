@@ -10,6 +10,8 @@ export interface TurnInput {
   permissionMode: PermissionMode
   /** '' starts a new session. */
   sessionId: string
+  /** The file of a session from another folder, to be continued here as a copy; '' for none. Claude only: Codex finds its sessions from anywhere. */
+  sessionFile: string
   /** May be '' when there are images. */
   prompt: string
   images: TurnImage[]

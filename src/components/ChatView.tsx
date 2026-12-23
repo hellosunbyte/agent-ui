@@ -1,10 +1,11 @@
-import { ArrowDown, Folder, PanelLeft, SquareTerminal } from 'lucide-react'
+import { ArrowDown, ChevronDown, Folder, PanelLeft, SquareTerminal } from 'lucide-react'
 import { startTransition, useCallback, useEffect, useState } from 'react'
 import type { Message, PermissionMode, PermissionReply } from '../../shared/types.ts'
 import { api } from '../lib/api.ts'
 import { toAttachment, toMessage, type Attachment } from '../lib/attachments.ts'
 import { textOf } from '../lib/parts.ts'
-import { rememberChoice } from '../lib/storage.ts'
+import { startMode } from '../lib/agents.ts'
+import { rememberChoice, rememberedChoice, rememberFolder } from '../lib/storage.ts'
 import { toastError, toastInfo } from '../lib/toast.ts'
 import { useApp } from '../lib/useAppData.ts'
 import { useConversation } from '../lib/useConversation.ts'
@@ -12,6 +13,7 @@ import { useStickToBottom } from '../lib/useStickToBottom.ts'
 import { copyText, folderName } from '../lib/util.ts'
 import { AgentBadge } from './AgentBadge.tsx'
 import { Composer } from './Composer.tsx'
+import { MoveDialog } from './MoveDialog.tsx'
 import { MessageView } from './MessageView.tsx'
 import { UsagePanel } from './UsagePanel.tsx'
 
@@ -24,6 +26,7 @@ export function ChatView({ id, openSidebar, onNewChat }: { id: string; openSideb
   const { conversation: c, missing, applySummary } = useConversation(id, upsert, setOnline)
   const { scroller, content, atBottom, toBottom } = useStickToBottom()
   const [all, setAll] = useState(false)
+  const [moving, setMoving] = useState(false)
 
   const loaded = c !== null
   // The end of a long chat shows at once; the rest is rendered in the background.
@@ -66,6 +69,22 @@ export function ChatView({ id, openSidebar, onNewChat }: { id: string; openSideb
       rememberChoice(c.agentId, { ...(changes.model !== undefined && { model: changes.model }), ...(changes.effort !== undefined && { effort: changes.effort }), ...(changes.permissionMode && { [c.workspace ? 'workspaceMode' : 'mode']: changes.permissionMode }) })
     } catch (e) {
       toastError(e)
+    }
+  }
+
+  const move = async (cwd: string, copyFiles: boolean) => {
+    if (!c || cwd === (c.workspace ? '' : c.cwd)) return true
+    // What the agent may do freely in a private folder should not silently apply to the user's own.
+    const permissionMode = c.workspace && agent ? startMode(agent, rememberedChoice(agent.id).mode) : undefined
+    try {
+      applySummary(await api.patch(id, { cwd, copyFiles, ...(permissionMode && { permissionMode }) }))
+      if (cwd) rememberFolder(cwd)
+      const mode = agent?.permissionModes.find((m) => m.id === permissionMode)?.label
+      toastInfo(cwd ? `From your next message, the agent works in ${folderName(cwd)}.${mode ? ` Permissions are now “${mode}”.` : ''}` : 'From your next message, files are sent to you in the chat.')
+      return true
+    } catch (e) {
+      toastError(e)
+      return false
     }
   }
 
@@ -157,7 +176,17 @@ export function ChatView({ id, openSidebar, onNewChat }: { id: string; openSideb
           running={running} waiting={waiting} last={last} blocked={!c || !usable}
           placeholder={waiting ? 'Answer the question above first' : agent ? `Message ${agent.name}` : 'Message'}
           onSend={send} onStop={stop} onModel={(model) => change({ model })} onEffort={(effort) => change({ effort })} onMode={(permissionMode) => change({ permissionMode })}
+          extra={c && usable && (
+            <button
+              type="button" className="pill has-icon" disabled={running} onClick={() => setMoving(true)}
+              title={running ? 'You can change the folder when the reply has finished' : c.workspace ? 'Choose a folder to work in' : c.cwd}
+              aria-label={c.workspace ? 'Choose a folder' : `Folder: ${c.cwd}. Change`}
+            >
+              <Folder size={15} /> <span className="ellipsis">{c.workspace ? 'No folder' : folderName(c.cwd)}</span><ChevronDown size={14} />
+            </button>
+          )}
         />
+        {moving && c && <MoveDialog conversation={c} onMove={move} onClose={() => setMoving(false)} />}
         <p className="fineprint">AI agents can make mistakes. Check important work.</p>
       </div>
     </div>

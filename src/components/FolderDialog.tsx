@@ -7,7 +7,11 @@ import { useApp } from '../lib/useAppData.ts'
 import { folderName } from '../lib/util.ts'
 import { Dialog } from './Dialog.tsx'
 
-export function FolderDialog({ start, onPick, onClose }: { start: string; onPick: (path: string) => void; onClose: () => void }) {
+export function FolderDialog({ start, onPick, onClose, onNone }: {
+  start: string; onPick: (path: string) => void; onClose: () => void
+  /** Offers to go on without a folder. */
+  onNone?: () => void
+}) {
   const { conversations } = useApp()
   const [listing, setListing] = useState<DirectoryListing | null>(null)
   const [path, setPath] = useState(start)
@@ -66,6 +70,7 @@ export function FolderDialog({ start, onPick, onClose }: { start: string; onPick
         </ul>
       </div>
       <footer className="dialog-foot">
+        {onNone && <button className="btn" onClick={onNone}>No folder</button>}
         <span className="grow" />
         <button className="btn" onClick={onClose}>Cancel</button>
         <button className="btn primary" disabled={!listing || loading || typed} onClick={() => listing && onPick(listing.path)}>Use this folder</button>

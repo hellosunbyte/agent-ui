@@ -8,6 +8,8 @@ import type { Conversation } from '../shared/types.ts'
 export type StoredConversation = Omit<Conversation, 'running' | 'waiting' | 'resumeCommand'> & {
   /** The title is final: taken from the first message, imported, or set by the user. */
   titled: boolean
+  /** The folder the CLI's session is still tied to: the chat moved, and the agent has not been told yet. */
+  moved?: string
 }
 
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
@@ -136,6 +138,11 @@ export class Store {
       out.push({ id, path: folders[0], size, files })
     }
     return out
+  }
+
+  /** Also true for a chat that has moved to another folder since. */
+  async hasWorkspace(id: string): Promise<boolean> {
+    return (await readdir(this.workspaceOf(id)).catch(() => [])).length > 0
   }
 
   async deleteWorkspace(id: string): Promise<void> {

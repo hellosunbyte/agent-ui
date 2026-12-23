@@ -56,7 +56,7 @@ export const api = {
   conversations: () => request<ConversationSummary[]>('GET', '/conversations'),
   conversation: (id: string) => request<Conversation>('GET', `/conversations/${enc(id)}`),
   create: (input: CreateConversation) => request<Conversation>('POST', '/conversations', input),
-  patch: (id: string, changes: { title?: string; model?: string; effort?: string; permissionMode?: PermissionMode }) =>
+  patch: (id: string, changes: { title?: string; model?: string; effort?: string; permissionMode?: PermissionMode; cwd?: string; copyFiles?: boolean }) =>
     request<ConversationSummary>('PATCH', `/conversations/${enc(id)}`, changes),
   remove: (id: string) => request<{ ok: true }>('DELETE', `/conversations/${enc(id)}`),
   send: (id: string, message: SendMessage) => request<{ ok: true }>('POST', `/conversations/${enc(id)}/messages`, message),

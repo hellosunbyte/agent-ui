@@ -11,7 +11,7 @@ import { generic } from './adapters/generic.ts'
 import type { Adapter, Turn, TurnImage, TurnSink } from './adapters/types.ts'
 import { checkEffort, checkMode, checkModel } from './agents.ts'
 import type { Agents } from './agents.ts'
-import { MAX_FILES, WORKSPACE_INSTRUCTIONS, changedFiles, cleanName, freeName, isPicture, makeZip, planDelivery, relatedFiles, snapshot, versionOf } from './artifacts.ts'
+import { MAX_FILES, WORKSPACE_INSTRUCTIONS, changedFiles, cleanName, copyInto, freeName, isPicture, makeZip, planDelivery, relatedFiles, snapshot, versionOf } from './artifacts.ts'
 import type { Snapshot } from './artifacts.ts'
 import { childEnv, expandHome, findCommand, shellQuote } from './env.ts'
 import { HttpError } from './http.ts'
@@ -79,6 +79,11 @@ function withAttachments(prompt: string, files: string[], pictures: string[], wo
   ].filter(Boolean).join('\n\n')
 }
 
+/** The CLIs keep the instructions a session began with, so the agent has to be told in the conversation. */
+const movedNote = (c: StoredConversation): string => `(Note from Agent UI, not from the user: the user has moved this chat to another folder. Your current directory is now ${c.cwd}, and before it was ${c.moved}. ${c.workspace
+  ? WORKSPACE_INSTRUCTIONS
+  : 'It is the user\'s own folder. Save files there, and say what they are called: they are no longer attached to your replies. Earlier instructions about a private directory and attached files no longer apply.'})`
+
 type Listener = (json: string) => void
 
 export async function resolveDirectory(input: unknown): Promise<string> {
@@ -145,7 +150,7 @@ export class Conversations {
   }
 
   private summary(c: StoredConversation): ConversationSummary {
-    const { messages: _messages, titled: _titled, ...rest } = c
+    const { messages: _messages, titled: _titled, moved: _moved, ...rest } = c
     return { ...rest, running: this.turns.has(c.id), waiting: this.waiting(c.id), resumeCommand: this.resumeCommand(c) }
   }
 
@@ -156,7 +161,7 @@ export class Conversations {
   private resumeCommand(c: StoredConversation): string {
     const agent = this.agents.peek(c.agentId)
     if (!agent || !SESSION_ID.test(c.sessionId)) return ''
-    const cd = `cd ${shellQuote(c.cwd)} && `
+    const cd = `cd ${shellQuote(c.moved ?? c.cwd)} && `
     if (agent.kind === 'codex') return `${cd}codex resume ${c.sessionId}`
     if (agent.kind !== 'claude') return ''
     const profile = agent.env.CLAUDE_CONFIG_DIR
@@ -227,10 +232,29 @@ export class Conversations {
       else if (!agent.models.find((m) => m.id === model)?.efforts.some((e) => e.id === c.effort)) next.effort = ''
       if (input.permissionMode !== undefined) next.permissionMode = checkMode(agent, input.permissionMode)
     }
+    if (input.cwd !== undefined) await this.move(c, input.cwd, input.copyFiles === true)
     Object.assign(c, next)
     await this.flush(id)
     this.publishSummary(c)
     return this.summary(c)
+  }
+
+  /** To a folder of the user, or with '' to a private one. The old folder stays as it is. */
+  private async move(c: StoredConversation, input: unknown, copyFiles: boolean): Promise<void> {
+    if (this.turns.has(c.id) || this.sending.has(c.id)) throw new HttpError(409, 'Wait for the current reply to finish, or stop it')
+    this.sending.add(c.id) // no message may start meanwhile
+    try {
+      const workspace = input === ''
+      const cwd = workspace ? await this.store.makeWorkspace(c.id) : await resolveDirectory(input)
+      if (cwd === c.cwd) return
+      if (copyFiles && c.workspace) await copyInto(c.cwd, [...(await snapshot(c.cwd)).keys()], cwd)
+      if (c.messages.length) c.moved ??= c.cwd
+      if (c.moved === cwd) delete c.moved // back before anything was sent
+      c.cwd = cwd
+      c.workspace = workspace
+    } finally {
+      this.sending.delete(c.id)
+    }
   }
 
   async remove(id: string): Promise<void> {
@@ -290,6 +314,7 @@ export class Conversations {
     const placed: string[] = [] // in the workspace
     let before: Snapshot | null = null
     let request = ''
+    let sessionFile = ''
     try {
       const newFiles = checkFiles(agent, input.files)
       const newImages = checkImages(agent, input.images)
@@ -310,6 +335,13 @@ export class Conversations {
         await this.store.saveDelivered(id, before)
         request = withAttachments(text, placed.slice(0, files.length), placed.slice(files.length), true)
       } else request = withAttachments(text, files.map((f) => f.path), images.map((i) => i.path), false)
+      if (c.moved) {
+        request = [request, movedNote(c)].filter(Boolean).join('\n\n')
+        if (agent.kind === 'claude' && c.sessionId) {
+          const { findClaudeFile } = await import('./history/claude.ts')
+          sessionFile = (await findClaudeFile(agent, c.sessionId))?.path ?? ''
+        }
+      }
       if (!this.all.has(id)) throw new HttpError(404, 'This chat no longer exists')
       if (this.closing) throw new HttpError(503, 'Agent UI is shutting down')
     } catch (error) {
@@ -317,7 +349,7 @@ export class Conversations {
       if (!this.all.has(id)) await this.store.deleteConversation(id) // deleted meanwhile: leave nothing behind
       throw error
     }
-    this.start(c, agent, { command, cwd, env }, text, request, images, files, before)
+    this.start(c, agent, { command, cwd, env }, text, request, sessionFile, images, files, before)
   }
 
   imageFile(id: string, name: string): string {
@@ -405,7 +437,7 @@ export class Conversations {
   private async catchUp(c: StoredConversation, loaded: { updatedAt: number; messages: Message[] }): Promise<void> {
     const prompts = (messages: Message[]) => messages.filter((m) => m.role === 'user').length
     if (this.turns.has(c.id) || this.sending.has(c.id) || prompts(loaded.messages) <= prompts(c.messages)) return
-    if (c.workspace) {
+    if (c.messages.some((m) => m.role === 'assistant' && m.parts.some((p) => p.type === 'file'))) {
       // The transcript knows nothing of the files attached to the replies, so keep those and add only what is new.
       const next = loaded.messages.findIndex((m) => m.role === 'user' && m.createdAt > c.updatedAt)
       if (next < 0) return
@@ -418,7 +450,7 @@ export class Conversations {
 
   // --- running a turn
 
-  private start(c: StoredConversation, agent: Agent, target: { command: string; cwd: string; env: Record<string, string> }, text: string, request: string, images: (TurnImage & { url: string })[], files: SentFile[], before: Snapshot | null): void {
+  private start(c: StoredConversation, agent: Agent, target: { command: string; cwd: string; env: Record<string, string> }, text: string, request: string, sessionFile: string, images: (TurnImage & { url: string })[], files: SentFile[], before: Snapshot | null): void {
     const history = c.messages.slice()
     const now = Date.now()
     const user: Message = { id: randomUUID(), role: 'user', parts: [
@@ -440,7 +472,7 @@ export class Conversations {
     this.publish(c.id, { type: 'message.added', message })
     this.publishSummary(c)
     void this.flush(c.id)
-    running.done = this.run(c, agent, target, request, images, history, running)
+    running.done = this.run(c, agent, target, request, sessionFile, images, history, running)
       .catch((error: Error) => {
         console.error(error)
         return error.message
@@ -454,12 +486,13 @@ export class Conversations {
   /** Resolves with '' when all went well, otherwise with the error; the caller shows it if it isn't shown yet. */
   private async run(
     c: StoredConversation, agent: Agent, target: { command: string; cwd: string; env: Record<string, string> },
-    prompt: string, images: TurnImage[], history: Message[], running: RunningTurn,
+    prompt: string, sessionFile: string, images: TurnImage[], history: Message[], running: RunningTurn,
   ): Promise<string> {
     const { message } = running
     let failure = ''
     const sink: TurnSink = {
       session: (id) => {
+        delete c.moved // the agent has the message that tells it
         if ((id && !SESSION_ID.test(id)) || c.sessionId === id) return
         c.sessionId = id
         this.save(c.id)
@@ -483,14 +516,15 @@ export class Conversations {
 
     const mcp = this.mcp.launch(agent)
     const sent = (type: Part['type']) => c.messages.some((m) => m.parts.some((p) => p.type === type))
-    const readDirs = c.workspace ? [] : [...(sent('file') ? [this.store.filesOf(c.id)] : []), ...(sent('image') ? [this.store.imagesOf(c.id)] : [])]
+    const readDirs = c.workspace ? [] : [...(sent('file') ? [this.store.filesOf(c.id)] : []), ...(sent('image') ? [this.store.imagesOf(c.id)] : []), ...(await this.store.hasWorkspace(c.id) ? [this.store.workspaceOf(c.id)] : [])]
     let turn: Turn
     try {
-      turn = ADAPTERS[agent.kind]({ agent, model: c.model, effort: c.effort, permissionMode: c.permissionMode, sessionId: c.sessionId, prompt, images, history, readDirs, instructions: c.workspace ? WORKSPACE_INSTRUCTIONS : '', mcpArgs: mcp.args }, sink)
+      turn = ADAPTERS[agent.kind]({ agent, model: c.model, effort: c.effort, permissionMode: c.permissionMode, sessionId: c.sessionId, sessionFile, prompt, images, history, readDirs, instructions: c.workspace ? WORKSPACE_INSTRUCTIONS : '', mcpArgs: mcp.args }, sink)
     } catch (error) {
       return (error as Error).message
     }
     running.turn = turn
+    if (agent.kind === 'generic') delete c.moved // has no session
     const child = runProcess({ ...target, env: { ...target.env, ...mcp.env }, args: turn.args, onStdout: turn.onStdout })
     running.process = child
     if (turn.stdin) child.write(turn.stdin)
