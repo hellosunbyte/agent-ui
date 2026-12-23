@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { chmod, copyFile, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { Conversation } from '../shared/types.ts'
@@ -116,6 +116,30 @@ export class Store {
   workspaceOf(id: string): string {
     if (!isConversationId(id)) throw new Error('Invalid conversation id')
     return path.join(this.workspacesDir, id)
+  }
+
+  /** Everything counts here, also what is never sent, such as installed packages. */
+  async listWorkspaces(): Promise<{ id: string; path: string; size: number; files: number }[]> {
+    const out = []
+    for (const id of (await readdir(this.workspacesDir)).filter(isConversationId)) {
+      let size = 0
+      let files = 0
+      const folders = [this.workspaceOf(id)]
+      for (const folder of folders) { // grows meanwhile
+        for (const e of await readdir(folder, { withFileTypes: true }).catch(() => [])) {
+          const full = path.join(folder, e.name)
+          if (e.isDirectory()) { folders.push(full); continue }
+          files++
+          size += (await lstat(full).catch(() => null))?.size ?? 0 // links are not followed
+        }
+      }
+      out.push({ id, path: folders[0], size, files })
+    }
+    return out
+  }
+
+  async deleteWorkspace(id: string): Promise<void> {
+    await rm(this.workspaceOf(id), { recursive: true, force: true })
   }
 
   async makeWorkspace(id: string): Promise<string> {

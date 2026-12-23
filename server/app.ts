@@ -77,6 +77,8 @@ export async function createApp(options: { distDir: string; home?: string }): Pr
         return url.searchParams.has('view') && isPicture(file) ? sendImage(res, file) : sendDownload(res, file)
       }
       case 'GET conversations/:id/events': return events(req, res, id)
+      case 'GET workspaces': return json(await conversations.workspaces())
+      case 'DELETE workspaces/:id': await conversations.clearWorkspace(id); return json(ok)
       case 'GET directories': return json(await directories(url.searchParams.get('path')))
       default: throw new HttpError(404, 'Not found')
     }

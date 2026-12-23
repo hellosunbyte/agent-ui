@@ -210,6 +210,8 @@ GET    /api/conversations/:id/files/:fileId  downloads the file of a FilePart; ?
 GET    /api/conversations/:id/events     SSE of ServerEvent
 GET    /api/terminal-sessions?agentId=   TerminalSession[]            (newest first, at most 200)
 POST   /api/terminal-sessions/import     { agentId, sessionId } -> Conversation (existing one if already imported)
+GET    /api/workspaces                   Workspace[]                  (those with something in them, biggest first)
+DELETE /api/workspaces/:id               -> { ok: true }  (the chat and the files sent in it stay); 409 while running
 GET    /api/directories?path=            DirectoryListing             (no path = home)
 */
 export interface ImageInput {
@@ -239,5 +241,17 @@ export interface PermissionReply {
   decision: 'allow' | 'always' | 'deny'
   /** For questions: question text -> chosen label(s), comma separated, or free text. */
   answers?: Record<string, string>
+}
+/** The private working folder of a chat for which no folder was chosen. */
+export interface Workspace {
+  /** Also the id of its chat. */
+  id: string
+  /** Of the chat; null when that no longer exists. */
+  title: string | null
+  path: string
+  /** Bytes. */
+  size: number
+  files: number
+  running: boolean
 }
 export interface DirectoryListing { path: string; parent: string | null; directories: { name: string; path: string }[] }

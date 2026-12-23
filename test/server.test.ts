@@ -537,6 +537,42 @@ test('no folder: a project too big for a zip still sends what changed', async ()
   await api('DELETE', `conversations/${c.id}`)
 })
 
+test('working folders: listed with their size, deleted without the chat', async () => {
+  const c = await api<Conversation>('POST', 'conversations', { agentId: 'claude-default' })
+  const list = () => api<any[]>('GET', 'workspaces')
+  const mine = async () => (await list()).find((w) => w.id === c.id)
+  assert.equal(await mine(), undefined) // empty
+  const [file] = (await say(c.id, `write ${JSON.stringify({ 'a.txt': 'four' })}`)).parts.flatMap((p) => (p.type === 'file' ? [p] : []))
+  mkdirSync(path.join(c.cwd, 'node_modules/x'), { recursive: true })
+  writeFileSync(path.join(c.cwd, 'node_modules/x/i.js'), '123456')
+  writeFileSync(path.join(root, 'outside.txt'), 'keep')
+  symlinkSync(root, path.join(c.cwd, 'link'))
+  const found = await mine()
+  assert.deepEqual([found.path, found.files, found.size, found.running], [c.cwd, 3, 10 + root.length, false])
+
+  await api('POST', `conversations/${c.id}/messages`, { text: 'permission' })
+  assert.equal((await mine()).running, true)
+  await api('DELETE', `workspaces/${c.id}`, undefined, [409])
+  await api('POST', `conversations/${c.id}/stop`)
+  await idle(c.id)
+
+  await api('DELETE', `workspaces/${c.id}`)
+  assert.equal(await mine(), undefined)
+  assert.deepEqual(readdirSync(c.cwd), [])
+  assert.equal(readFileSync(path.join(root, 'outside.txt'), 'utf8'), 'keep')
+  rmSync(path.join(root, 'outside.txt'))
+  assert.equal((await raw('GET', file.url)).text, 'four') // what was sent stays
+  assert.deepEqual((await say(c.id, `write ${JSON.stringify({ 'b.txt': 'x' })}`)).parts.flatMap((p) => (p.type === 'file' ? [p.name] : [])), ['b.txt'])
+
+  const gone = OLD.replaceAll('1', '9')
+  mkdirSync(path.join(data, 'workspaces', gone)) // left behind by a chat that is gone
+  assert.equal((await list()).find((w) => w.id === gone).title, null)
+  await api('DELETE', `workspaces/${gone}`)
+  assert.ok(!readdirSync(path.join(data, 'workspaces')).includes(gone))
+  for (const id of ['..', '..%2fconversations', 'x']) assert.ok((await raw('DELETE', `/api/workspaces/${id}`)).status >= 400)
+  await api('DELETE', `conversations/${c.id}`)
+})
+
 test('codex keeps the instructions the user has set', async () => {
   const config = path.join(home, '.codex/config.toml')
   const old = readFileSync(config, 'utf8')

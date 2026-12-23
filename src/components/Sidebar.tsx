@@ -1,4 +1,4 @@
-import { Bot, Monitor, Moon, PanelLeft, Plug, Search, SquarePen, SquareTerminal, Sun, X } from 'lucide-react'
+import { Bot, Monitor, Moon, PanelLeft, Plug, Search, Settings, SquarePen, SquareTerminal, Sun, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react'
 import type { ConversationSummary } from '../../shared/types.ts'
 import { api } from '../lib/api.ts'
@@ -30,9 +30,9 @@ function ThemeMenu() {
   )
 }
 
-export function Sidebar({ open, currentId, searchRef, onClose, onNewChat, onOpen, onAgents, onMcp, onTerminal }: {
+export function Sidebar({ open, currentId, searchRef, onClose, onNewChat, onOpen, onAgents, onMcp, onTerminal, onSettings }: {
   open: boolean; currentId: string; searchRef: RefObject<HTMLInputElement | null>
-  onClose: () => void; onNewChat: () => void; onOpen: () => void; onAgents: () => void; onMcp: () => void; onTerminal: () => void
+  onClose: () => void; onNewChat: () => void; onOpen: () => void; onAgents: () => void; onMcp: () => void; onTerminal: () => void; onSettings: () => void
 }) {
   const { conversations, upsert, drop } = useApp()
   const [query, setQuery] = useState('')
@@ -105,6 +105,7 @@ export function Sidebar({ open, currentId, searchRef, onClose, onNewChat, onOpen
       <div className="side-bottom">
         <button className="side-btn" onClick={onAgents}><Bot size={18} /> <span>Agents</span></button>
         <ThemeMenu />
+        <button className="side-btn" onClick={onSettings}><Settings size={18} /> <span>Settings</span></button>
       </div>
     </aside>
   )

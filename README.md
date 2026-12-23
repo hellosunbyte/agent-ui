@@ -29,7 +29,7 @@ Claude asks in the page before it does something that needs approval. Codex cann
 - **No folder** (the start setting): the agent works in a private place, and what it makes is sent to you in the chat. Pictures are shown. A document or a single script comes as it is; several scripts or a project come as one zip. Each reply keeps its own version, so an earlier one can still be downloaded.
 - **A folder you choose** for the chat: everything is saved there, and nothing is attached to the replies.
 
-You choose when you start the chat. The private place is in `~/.agent-ui/workspaces` and is deleted with the chat. Hidden folders and installed packages (`node_modules`, Python environments) and build output are not sent. This works for agents that write files, such as Claude, Codex and Copilot; for Codex, the permission must not be "Read only".
+You choose when you start the chat. The private place is in `~/.agent-ui/workspaces` and is deleted with the chat. **Settings** in the sidebar lists these folders with their size, and can delete them while keeping the chat and the files sent in it. Hidden folders and installed packages (`node_modules`, Python environments) and build output are not sent. This works for agents that write files, such as Claude, Codex and Copilot; for Codex, the permission must not be "Read only".
 
 ## Files and images
 

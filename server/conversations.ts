@@ -3,7 +3,7 @@ import { constants } from 'node:fs'
 import { copyFile, readdir, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type {
-  Agent, Conversation, ConversationSummary, Message, MessageStatus, Part, PermissionReply, ServerEvent, TerminalSession,
+  Agent, Conversation, ConversationSummary, Message, MessageStatus, Part, PermissionReply, ServerEvent, TerminalSession, Workspace,
 } from '../shared/types.ts'
 import { claude } from './adapters/claude.ts'
 import { codex } from './adapters/codex.ts'
@@ -18,6 +18,7 @@ import { HttpError } from './http.ts'
 import type { Mcp } from './mcp.ts'
 import { runProcess } from './process.ts'
 import type { RunningProcess } from './process.ts'
+import { isConversationId } from './store.ts'
 import type { Store, StoredConversation } from './store.ts'
 
 const ADAPTERS: Record<Agent['kind'], Adapter> = { claude, codex, generic }
@@ -241,6 +242,26 @@ export class Conversations {
     this.saveTimers.delete(id)
     await running?.done // until then it may write files
     await this.store.deleteConversation(id)
+  }
+
+  async workspaces(): Promise<Workspace[]> {
+    return (await this.store.listWorkspaces())
+      .map((w) => ({ ...w, title: this.all.get(w.id)?.title ?? null, running: this.turns.has(w.id) || this.sending.has(w.id) }))
+      .filter((w) => w.files > 0 || w.title === null)
+      .sort((a, b) => b.size - a.size)
+  }
+
+  /** Only what the agent worked with: the chat keeps its messages and the files sent in it. */
+  async clearWorkspace(id: string): Promise<void> {
+    if (!isConversationId(id)) throw new HttpError(404, 'This folder no longer exists')
+    if (this.turns.has(id) || this.sending.has(id)) throw new HttpError(409, 'The agent is still working in this folder. Stop it first, or wait')
+    this.sending.add(id) // no message may start meanwhile
+    try {
+      await this.store.deleteWorkspace(id)
+      if (this.all.get(id)?.workspace) await this.store.makeWorkspace(id) // empty, so that the command for the terminal still works
+    } finally {
+      this.sending.delete(id)
+    }
   }
 
   async send(id: string, input: Record<string, unknown>): Promise<void> {
