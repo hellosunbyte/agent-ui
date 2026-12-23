@@ -14,7 +14,7 @@ import { describeInput, revealHidden, toolLabel } from '../src/lib/tools.ts'
 const message = (id: string, parts: Part[] = [], role: Message['role'] = 'assistant'): Message =>
   ({ id, role, parts, createdAt: 0, status: 'streaming' })
 const conversation = (messages: Message[] = []): Conversation => ({
-  id: 'c', title: 'T', agentId: 'a', model: '', effort: '', tokens: null, permissionMode: 'ask', cwd: '/', createdAt: 0, updatedAt: 0,
+  id: 'c', title: 'T', agentId: 'a', model: '', effort: '', tokens: null, permissionMode: 'ask', workspace: false, cwd: '/', createdAt: 0, updatedAt: 0,
   running: true, waiting: false, sessionId: '', resumeCommand: '', messages,
 })
 const text = (id: string, t: string): Part => ({ type: 'text', id, text: t })

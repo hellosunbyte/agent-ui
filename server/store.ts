@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { chmod, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { Conversation } from '../shared/types.ts'
@@ -33,6 +33,7 @@ export class Store {
   private readonly conversationsDir: string
   private readonly imagesDir: string
   private readonly filesDir: string
+  private readonly workspacesDir: string
   private readonly queues = new Map<string, Promise<void>>()
 
   constructor(dir = process.env.AGENT_UI_HOME || path.join(homedir(), '.agent-ui')) {
@@ -41,10 +42,11 @@ export class Store {
     this.mcpConfigFile = path.join(this.dir, 'mcp-claude.json')
     this.imagesDir = path.join(this.dir, 'images')
     this.filesDir = path.join(this.dir, 'files')
+    this.workspacesDir = path.join(this.dir, 'workspaces')
   }
 
   async init(): Promise<void> {
-    for (const dir of [this.dir, this.conversationsDir, this.imagesDir, this.filesDir]) {
+    for (const dir of [this.dir, this.conversationsDir, this.imagesDir, this.filesDir, this.workspacesDir]) {
       await mkdir(dir, { recursive: true, mode: 0o700 })
       await chmod(dir, 0o700)
     }
@@ -59,6 +61,8 @@ export class Store {
         if (!isStored(value) || value.id !== name.slice(0, -5)) throw new Error('unexpected content')
         value.effort ??= '' // saved before thinking levels existed
         value.tokens ??= null
+        value.workspace ??= false
+        if (value.workspace) value.cwd = this.workspaceOf(value.id) // the data folder may have been moved
         out.push(value)
       } catch (error) {
         console.warn(`Skipping unreadable conversation ${name}: ${(error as Error).message}`)
@@ -80,7 +84,7 @@ export class Store {
     const file = this.file(id)
     return this.enqueue(file, async () => {
       await rm(file, { force: true })
-      for (const dir of [this.imagesDir, this.filesDir]) await rm(path.join(dir, id), { recursive: true, force: true })
+      for (const dir of [this.imagesDir, this.filesDir, this.workspacesDir]) await rm(path.join(dir, id), { recursive: true, force: true })
     })
   }
 
@@ -102,19 +106,41 @@ export class Store {
     await rm(file, { force: true })
   }
 
+  /** Where the pictures sent in a chat are. */
+  imagesOf(id: string): string {
+    if (!isConversationId(id)) throw new Error('Invalid conversation id')
+    return path.join(this.imagesDir, id)
+  }
+
+  /** The working folder of a chat for which none was chosen. */
+  workspaceOf(id: string): string {
+    if (!isConversationId(id)) throw new Error('Invalid conversation id')
+    return path.join(this.workspacesDir, id)
+  }
+
+  async makeWorkspace(id: string): Promise<string> {
+    const dir = this.workspaceOf(id)
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    return dir
+  }
+
   /** Where the files of a chat are. */
   filesOf(id: string): string {
     if (!isConversationId(id)) throw new Error('Invalid conversation id')
     return path.join(this.filesDir, id)
   }
 
-  /** Each in a folder of its own, so that it can keep its name. */
-  async saveFile(id: string, name: string, data: Buffer): Promise<{ id: string; path: string }> {
+  /** Each in a folder of its own, so that it can keep its name. `data` can also be the path of a file to copy. */
+  async saveFile(id: string, name: string, data: Buffer | string): Promise<{ id: string; path: string }> {
     const fileId = randomUUID()
     const dir = path.join(this.filesOf(id), fileId)
     await mkdir(dir, { recursive: true, mode: 0o700 })
-    await writeFile(path.join(dir, name), data, { mode: 0o600 })
-    return { id: fileId, path: path.join(dir, name) }
+    const file = path.join(dir, name)
+    if (typeof data === 'string') {
+      await copyFile(data, file)
+      await chmod(file, 0o600)
+    } else await writeFile(file, data, { mode: 0o600 })
+    return { id: fileId, path: file }
   }
 
   async findFile(id: string, fileId: string): Promise<string | null> {

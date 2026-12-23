@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import type { Agent, AgentUsage, Conversation, ConversationSummary, Message, Part, ServerEvent } from '../shared/types.ts'
 import { createApp } from '../server/app.ts'
 import type { App } from '../server/app.ts'
+import { freeName, planDelivery } from '../server/artifacts.ts'
 
 // Everything lives in a temporary home, so no real profile, chat or CLI is involved.
 const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'agent-ui-test-')))
@@ -36,7 +37,7 @@ before(async () => {
   writeFileSync(path.join(dist, 'index.html'), '<title>app</title>')
   writeFileSync(path.join(dist, 'assets/a.js'), 'let a')
   writeFileSync(path.join(root, 'secret.txt'), 'secret')
-  const old: Omit<Conversation, 'effort' | 'tokens'> & { titled: boolean } = {
+  const old: Omit<Conversation, 'effort' | 'tokens' | 'workspace'> & { titled: boolean } = {
     id: OLD, title: 'Old', titled: true, agentId: 'claude-default', model: '', permissionMode: 'ask', cwd: work, createdAt: 1, updatedAt: 1,
     running: true, waiting: false, resumeCommand: '', sessionId: '',
     messages: [{ id: 'm', role: 'assistant', createdAt: 1, status: 'streaming', parts: [
@@ -174,7 +175,7 @@ test('serves the page and nothing outside dist', async () => {
 
 test('recovers what an earlier run left behind', async () => {
   const old = await read(OLD) // saved before these existed
-  assert.deepEqual([old.effort, old.tokens], ['', null])
+  assert.deepEqual([old.effort, old.tokens, old.workspace], ['', null, false])
   const c = await read(OLD)
   assert.equal(c.running, false)
   assert.equal(c.messages[0].status, 'stopped')
@@ -356,7 +357,10 @@ test('images reach claude and codex, and are deleted with the chat', async () =>
   const send = async (id: string, body: unknown, expected = [202]) => { await api('POST', `conversations/${id}/messages`, body, expected); return expected[0] === 202 ? idle(id) : null }
   const c = await start('claude-default')
   await send(c.id, { text: '', images: [image] })
-  assert.deepEqual(logged().findLast((l) => l.stdin?.type === 'user').stdin.message.content, [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } }])
+  assert.deepEqual(logged().findLast((l) => l.stdin?.type === 'user').stdin.message.content, [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } },
+    { type: 'text', text: `The attached picture is also here, for when you need the file:\n- ${path.join(data, 'images', c.id, readdirSync(path.join(data, 'images', c.id))[0])}\n\nThese are copies. Save changed versions in the current folder.` }])
+  const run = logged().filter((l) => l.args).at(-1).args
+  assert.equal(run[run.indexOf('--add-dir') + 1], path.join(data, 'images', c.id))
   const saved = await read(c.id)
   assert.equal(saved.title, 'Image')
   const part = saved.messages[0].parts[0]
@@ -412,7 +416,63 @@ test('files: saved under their name, handed over by path, downloadable, deleted 
   const x = await start('codex')
   await api('POST', `conversations/${x.id}/messages`, { text: '', files: [file('report.docx')] })
   assert.equal((await idle(x.id)).title, 'report.docx')
-  assert.match(logged().findLast((l) => l.prompt !== undefined).prompt, /^The user attached this file\. Read it:\n- .*report\.docx$/)
+  assert.match(logged().findLast((l) => l.prompt !== undefined).prompt, /^The user attached this file\. Read it:\n- .*report\.docx\n\nThese are copies\./)
+})
+
+test('no folder: what the agent makes is sent in the chat', async () => {
+  const c = await api<Conversation>('POST', 'conversations', { agentId: 'claude-default' })
+  assert.deepEqual([c.workspace, c.cwd, c.permissionMode], [true, path.join(data, 'workspaces', c.id), 'auto-edit'])
+  const made = (m: Message) => m.parts.flatMap((p) => (p.type === 'file' ? [p] : []))
+  const write = (files: Record<string, string>, extra = {}) => api('POST', `conversations/${c.id}/messages`, { text: `write ${JSON.stringify(files)}`, ...extra })
+    .then(() => idle(c.id)).then((now) => now.messages.at(-1)!)
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(20)]).toString('base64')
+
+  const live = follow(c.id)
+  const first = await write({ 'beach-bw.png': 'v1', '.tmp/helper.py': 'x' }, { images: [{ mediaType: 'image/png', data: png, name: '../beach.heic' }] })
+  const run = logged().filter((l) => l.args).at(-1)
+  assert.equal(run.cwd, c.cwd)
+  assert.ok(run.args.includes('--append-system-prompt') && !run.args.includes('--add-dir'))
+  assert.match(logged().findLast((l) => l.stdin?.type === 'user').stdin.message.content[1].text, new RegExp(`- ${c.cwd}/beach\\.png$`))
+  const [picture, ...others] = made(first)
+  assert.deepEqual([picture.name, picture.size, picture.picture, others], ['beach-bw.png', 2, true, []])
+  await until(() => live.state().messages.at(-1)?.status === 'done', 'live state')
+  assert.deepEqual(made(live.state().messages.at(-1)!), [picture])
+  live.close()
+
+  await write({ 'beach-bw.png': 'v2!' })
+  const shown = await raw('GET', `${picture.url}?view=1`)
+  assert.deepEqual([shown.text, shown.headers['content-type']], ['v1', 'image/png']) // the earlier version stays
+  assert.match(String(shown.headers['content-security-policy']), /sandbox/)
+  assert.match((await raw('GET', picture.url)).headers['content-disposition']!, /^attachment/)
+
+  assert.deepEqual(made(await write({ 'hello.py': 'print(1)' })).map((f) => f.name), ['hello.py'])
+  const [bundle, ...rest] = made(await write({ 'game/main.py': 'print("\u00e9")', 'game/lib/\u00fc.py': 'a'.repeat(5000), 'game/node_modules/x/i.js': 'no' }))
+  assert.deepEqual([bundle.name, rest], ['game.zip', []])
+  const zipped = path.join(root, 'game.zip')
+  writeFileSync(zipped, readFileSync(path.join(data, 'files', c.id, bundle.id, 'game.zip')))
+  assert.match(execFileSync('unzip', ['-t', zipped], { encoding: 'utf8' }), /No errors detected/)
+  assert.equal(execFileSync('unzip', ['-p', zipped, 'game/main.py'], { encoding: 'utf8' }), 'print("\u00e9")')
+  assert.deepEqual(made(await say(c.id, 'hello')), [])
+
+  assert.equal((await raw('GET', `${bundle.url}?view=1`)).headers['content-type'], 'application/octet-stream') // only pictures are shown
+  await api('DELETE', `conversations/${c.id}`)
+  for (const dir of ['workspaces', 'files']) assert.ok(!readdirSync(path.join(data, dir)).includes(c.id))
+
+  const x = await api<Conversation>('POST', 'conversations', { agentId: 'codex' })
+  await say(x.id, 'go')
+  assert.ok(logged().findLast((l) => l.prompt !== undefined).args.some((a: string) => /^developer_instructions="[^"\\]+"$/.test(a)))
+})
+
+test('delivery: what goes separately and what goes in a zip', () => {
+  const plan = (before: string[], changed: string[]) => planDelivery(new Map(before.map((f) => [f, 'old'])), new Map([...before, ...changed].map((f) => [f, changed.includes(f) ? 'new' : 'old'])))
+  assert.deepEqual(plan(['a.png'], []), { files: [], zip: null })
+  assert.deepEqual(plan(['old.txt'], ['chart.png', 'chart.py', 'report.pdf', 'out/b.jpg']).files, ['chart.png', 'chart.py', 'report.pdf', 'out/b.jpg'])
+  assert.deepEqual(plan(['site/app.js', 'other/x.js'], ['site/index.html', 'site/logo.png', 'preview.png']), {
+    files: ['preview.png'], zip: { folder: 'site', files: ['site/app.js', 'site/index.html', 'site/logo.png'] } })
+  assert.deepEqual(plan([], ['index.html', 'style.css', 'img/a.png', 'README.md', 'shot.png']), {
+    files: ['shot.png'], zip: { folder: '', files: ['index.html', 'style.css', 'img/a.png', 'README.md', 'shot.png'] } })
+  assert.equal(plan([], Array.from({ length: 11 }, (_, n) => `${n}.png`)).zip?.files.length, 11)
+  assert.equal(freeName('a.b.JPG', ['A.b.jpg', 'a.b-2.jpg']), 'a.b-3.JPG')
 })
 
 test('usage: limits per account, tokens per chat', async () => {

@@ -33,7 +33,7 @@ export function FolderDialog({ start, onPick, onClose }: { start: string; onPick
   }, [])
   useEffect(() => void open(start || undefined), [open, start])
 
-  const recent = [...new Set([...recentFolders(), ...(conversations ?? []).map((c) => c.cwd)])].filter(Boolean).slice(0, 5)
+  const recent = [...new Set([...recentFolders(), ...(conversations ?? []).flatMap((c) => (c.workspace ? [] : [c.cwd]))])].filter(Boolean).slice(0, 5)
   const typed = path.trim() !== (listing?.path ?? start)
 
   return (

@@ -1,9 +1,9 @@
-import { ChevronRight, CircleAlert, FileText, Lightbulb, RotateCcw, Wrench } from 'lucide-react'
+import { ChevronRight, CircleAlert, Lightbulb, RotateCcw, Wrench } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
 import type { FilePart, ImagePart, Message, Part, PermissionReply } from '../../shared/types.ts'
-import { formatSize } from '../lib/attachments.ts'
 import { groupParts, textOf } from '../lib/parts.ts'
 import { CopyButton } from './CopyButton.tsx'
+import { FileLink, MadeFiles } from './Files.tsx'
 import { Markdown } from './Markdown.tsx'
 import { PermissionCard } from './PermissionCard.tsx'
 import { ToolRow } from './ToolRow.tsx'
@@ -31,7 +31,7 @@ const PartView = memo(function PartView({ part, live, onReply }: { part: Part; l
     case 'tool': return <ToolRow part={part} />
     case 'permission': return <PermissionCard part={part} onReply={onReply} />
     case 'error': return <div className="error-notice" role="alert"><CircleAlert size={18} /><span>{part.text}</span></div>
-    default: return null // a newer server may know more kinds
+    default: return null // files are shown below the reply; a newer server may know more kinds
   }
 })
 
@@ -61,7 +61,7 @@ function UserMessage({ text, images, files }: { text: string; images: ImagePart[
       )}
       {files.length > 0 && (
         <div className="sent-images">
-          {files.map((f) => <a key={f.id} className="file-chip" href={f.url} download={f.name} title={`Download ${f.name}`}><FileText size={20} /><span><span className="ellipsis">{f.name}</span><small>{formatSize(f.size)}</small></span></a>)}
+          {files.map((f) => <FileLink key={f.id} file={f} />)}
         </div>
       )}
       {text && <div className="bubble">
@@ -93,6 +93,7 @@ export const MessageView = memo(function MessageView({ message: m, live, onReply
       {blocks.map((b) => b.kind === 'tools'
         ? <ToolGroup key={b.id} parts={b.parts} count={b.count} failed={b.failed} onReply={onReply} />
         : <PartView key={b.part.id} part={b.part} live={live && b.part === lastPart} onReply={onReply} />)}
+      <MadeFiles files={m.parts.filter((p) => p.type === 'file')} />
       {live && isQuiet(m.parts) && <div className="typing" aria-hidden="true"><i /><i /><i /></div>}
       {!live && m.status === 'stopped' && <p className="stopped">Stopped</p>}
       {!live && m.status === 'error' && !m.parts.some((p) => p.type === 'error') && (

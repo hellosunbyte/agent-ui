@@ -70,4 +70,8 @@ a.file-chip:hover { background: var(--hover); }
 .attachments button { position: absolute; top: -6px; right: -6px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
 .sent-images { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: min(78%, 600px); margin-bottom: 6px; }
 .sent-images img { display: block; max-width: 260px; max-height: 260px; border: 1px solid var(--line); border-radius: 16px; }
+.made-files { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.made-files figure { margin: 0; max-width: min(100%, 440px); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+.made-files img { display: block; max-width: 100%; max-height: 440px; min-width: 120px; min-height: 60px; margin: 0 auto; object-fit: contain; }
+.made-files figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 4px 4px 14px; border-top: 1px solid var(--line); font-size: 14px; color: var(--text-2); }
 .message.user:has(.sent-images) { flex-direction: column; align-items: flex-end; }

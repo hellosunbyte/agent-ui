@@ -120,8 +120,11 @@ export interface PermissionPart {
 export interface ErrorPart { type: 'error'; id: string; text: string }
 /** Only in user messages. */
 export interface ImagePart { type: 'image'; id: string; url: string }
-/** Only in user messages. `url` downloads the copy that was sent. */
-export interface FilePart { type: 'file'; id: string; name: string; size: number; url: string }
+/**
+ * In user messages: a file that was sent along. In replies: one the agent made, in a chat without a folder.
+ * `url` downloads the copy as it was then. With `picture`, `${url}?view=1` shows it.
+ */
+export interface FilePart { type: 'file'; id: string; name: string; size: number; url: string; picture?: true }
 export type Part = ImagePart | FilePart | TextPart | ReasoningPart | ToolPart | PermissionPart | ErrorPart
 
 export type MessageStatus = 'streaming' | 'done' | 'stopped' | 'error'
@@ -142,6 +145,8 @@ export interface ConversationSummary {
   effort: string
   permissionMode: PermissionMode
   cwd: string
+  /** No folder was chosen: `cwd` is private to the chat, and what the agent makes there is attached to its replies. */
+  workspace: boolean
   createdAt: number
   updatedAt: number
   running: boolean
@@ -201,7 +206,7 @@ POST   /api/conversations/:id/messages   SendMessage -> 202 { ok: true }; 409 wh
 POST   /api/conversations/:id/stop       -> { ok: true }
 POST   /api/conversations/:id/permissions/:requestId   PermissionReply -> { ok: true }
 GET    /api/conversations/:id/images/:name   the picture of an ImagePart
-GET    /api/conversations/:id/files/:fileId  downloads the file of a FilePart
+GET    /api/conversations/:id/files/:fileId  downloads the file of a FilePart; ?view=1 shows a picture
 GET    /api/conversations/:id/events     SSE of ServerEvent
 GET    /api/terminal-sessions?agentId=   TerminalSession[]            (newest first, at most 200)
 POST   /api/terminal-sessions/import     { agentId, sessionId } -> Conversation (existing one if already imported)
@@ -211,6 +216,8 @@ export interface ImageInput {
   mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
   /** base64 */
   data: string
+  /** What the file was called. */
+  name?: string
 }
 export interface FileInput {
   name: string
@@ -222,7 +229,8 @@ export interface SendMessage { text: string; images?: ImageInput[]; files?: File
 
 export interface CreateConversation {
   agentId: string
-  cwd: string
+  /** Left out or '': the chat gets a private folder, and files are sent in the chat. */
+  cwd?: string
   model?: string
   effort?: string
   permissionMode?: PermissionMode

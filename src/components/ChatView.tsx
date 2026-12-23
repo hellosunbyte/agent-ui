@@ -63,7 +63,7 @@ export function ChatView({ id, openSidebar, onNewChat }: { id: string; openSideb
     if (!c) return
     try {
       applySummary(await api.patch(id, changes))
-      rememberChoice(c.agentId, { ...(changes.model !== undefined && { model: changes.model }), ...(changes.effort !== undefined && { effort: changes.effort }), ...(changes.permissionMode && { mode: changes.permissionMode }) })
+      rememberChoice(c.agentId, { ...(changes.model !== undefined && { model: changes.model }), ...(changes.effort !== undefined && { effort: changes.effort }), ...(changes.permissionMode && { [c.workspace ? 'workspaceMode' : 'mode']: changes.permissionMode }) })
     } catch (e) {
       toastError(e)
     }
@@ -107,8 +107,10 @@ export function ChatView({ id, openSidebar, onNewChat }: { id: string; openSideb
             <div className="chat-meta">
               <AgentBadge id={c.agentId} size={16} />
               <span className="ellipsis">{agent?.name ?? (agents ? 'Removed agent' : '')}</span>
-              <Folder size={13} aria-label="Folder" />
-              <span className="ellipsis" title={c.cwd}>{folderName(c.cwd)}</span>
+              {!c.workspace && <>
+                <Folder size={13} aria-label="Folder" />
+                <span className="ellipsis" title={c.cwd}>{folderName(c.cwd)}</span>
+              </>}
             </div>
           </div>
           {agent && <UsagePanel key={agent.id} agent={agent} running={running} tokens={c.tokens} />}

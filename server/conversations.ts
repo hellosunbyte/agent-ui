@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { stat } from 'node:fs/promises'
+import { copyFile, readdir, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   Agent, Conversation, ConversationSummary, Message, MessageStatus, Part, PermissionReply, ServerEvent, TerminalSession,
@@ -10,6 +10,8 @@ import { generic } from './adapters/generic.ts'
 import type { Adapter, Turn, TurnImage, TurnSink } from './adapters/types.ts'
 import { checkEffort, checkMode, checkModel } from './agents.ts'
 import type { Agents } from './agents.ts'
+import { WORKSPACE_INSTRUCTIONS, cleanName, freeName, isPicture, makeZip, planDelivery, snapshot } from './artifacts.ts'
+import type { Snapshot } from './artifacts.ts'
 import { childEnv, expandHome, findCommand, shellQuote } from './env.ts'
 import { HttpError } from './http.ts'
 import type { Mcp } from './mcp.ts'
@@ -36,7 +38,7 @@ const IMAGE_TYPES: Record<string, { extension: string; matches(data: Buffer): bo
   'image/webp': { extension: 'webp', matches: (d) => d.subarray(0, 4).toString('latin1') === 'RIFF' && d.subarray(8, 12).toString('latin1') === 'WEBP' },
 }
 
-function checkImages(agent: Agent, input: unknown): { extension: string; mediaType: string; data: Buffer }[] {
+function checkImages(agent: Agent, input: unknown): { name: string; extension: string; mediaType: string; data: Buffer }[] {
   if (input === undefined) return []
   if (!Array.isArray(input) || input.length > 10) throw new HttpError(400, 'At most 10 images can be sent at once')
   if (input.length && agent.kind === 'generic') throw new HttpError(400, `${agent.name} cannot receive images from here`)
@@ -45,7 +47,7 @@ function checkImages(agent: Agent, input: unknown): { extension: string; mediaTy
     const data = Buffer.from(typeof image?.data === 'string' ? image.data : '', 'base64')
     if (!type?.matches(data)) throw new HttpError(400, 'Only PNG, JPEG, GIF and WebP images can be sent')
     if (data.length > 5 * 1024 * 1024) throw new HttpError(400, 'Images can be at most 5 MB each')
-    return { extension: type.extension, mediaType: image.mediaType, data }
+    return { name: `${path.parse(cleanName(image.name ?? 'image')).name}.${type.extension}`, extension: type.extension, mediaType: image.mediaType, data }
   })
 }
 
@@ -56,11 +58,7 @@ function checkFiles(agent: Agent, input: unknown): { name: string; data: Buffer 
   if (!Array.isArray(input) || input.length > 10) throw new HttpError(400, 'At most 10 files can be sent at once')
   if (input.length && agent.kind === 'generic') throw new HttpError(400, `${agent.name} cannot receive files from here`)
   return input.map((file) => {
-    // The name ends up in a path and in the prompt: no folders, control or direction-changing characters.
-    const plain = typeof file?.name === 'string' ? file.name.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, '').split(/[/\\]/).at(-1)!.trim() : ''
-    const extension = path.extname(plain).slice(0, 20)
-    const base = [...plain.slice(0, plain.length - path.extname(plain).length)].slice(0, 60).join('')
-    const name = `${base}${extension}`.replace(/^\.+/, '') || 'file'
+    const name = cleanName(file?.name)
     const data = Buffer.from(typeof file?.data === 'string' ? file.data : '', 'base64')
     if (!data.length) throw new HttpError(400, `${name} is empty`)
     if (data.length > 25 * 1024 * 1024) throw new HttpError(400, 'Files can be at most 25 MB each')
@@ -68,9 +66,16 @@ function checkFiles(agent: Agent, input: unknown): { name: string; data: Buffer 
   })
 }
 
-/** Neither CLI takes files as such, but both can open them. */
-const withFiles = (prompt: string, files: SentFile[]): string => (!files.length ? prompt
-  : `${prompt.trim() ? `${prompt}\n\n` : ''}The user attached ${files.length === 1 ? 'this file. Read it' : 'these files. Read them'}:\n${files.map((f) => `- ${f.path}`).join('\n')}`)
+/** Neither CLI takes files as such, but both can open them. Of a picture they get only the contents, and need the path to edit it. */
+function withAttachments(prompt: string, files: string[], pictures: string[], workspace: boolean): string {
+  const list = (paths: string[]) => paths.map((p) => `- ${p}`).join('\n')
+  return [
+    prompt.trim() && prompt,
+    files.length && `The user attached ${files.length === 1 ? 'this file. Read it' : 'these files. Read them'}:\n${list(files)}`,
+    pictures.length && `The attached ${pictures.length === 1 ? 'picture is' : 'pictures are'} also here, for when you need the file:\n${list(pictures)}`,
+    !workspace && files.length + pictures.length > 0 && 'These are copies. Save changed versions in the current folder.',
+  ].filter(Boolean).join('\n\n')
+}
 
 type Listener = (json: string) => void
 
@@ -181,16 +186,23 @@ export class Conversations {
 
   async create(input: Record<string, unknown>): Promise<Conversation> {
     const agent = await this.agents.get(input.agentId)
-    const cwd = await resolveDirectory(input.cwd)
+    const id = randomUUID()
+    const workspace = input.cwd === undefined || input.cwd === ''
     const model = checkModel(agent, input.model)
+    const effort = checkEffort(agent, model, input.effort)
+    // There is nothing of the user's in a new workspace, so by default the agent need not ask for each file there.
+    const mode = input.permissionMode ?? (workspace ? agent.permissionModes.find((m) => m.id === 'auto-edit')?.id : undefined)
+    const permissionMode = checkMode(agent, mode)
+    const cwd = workspace ? await this.store.makeWorkspace(id) : await resolveDirectory(input.cwd)
     return this.add({
+      id, workspace,
       title: 'New chat', titled: false, agentId: agent.id, cwd, sessionId: '', updatedAt: Date.now(), messages: [], tokens: null,
-      model, effort: checkEffort(agent, model, input.effort), permissionMode: checkMode(agent, input.permissionMode),
+      model, effort, permissionMode,
     })
   }
 
-  private async add(fields: Omit<StoredConversation, 'id' | 'createdAt'>): Promise<Conversation> {
-    const c: StoredConversation = { id: randomUUID(), createdAt: Date.now(), ...fields }
+  private async add(fields: Omit<StoredConversation, 'createdAt'>): Promise<Conversation> {
+    const c: StoredConversation = { createdAt: Date.now(), ...fields }
     this.all.set(c.id, c)
     await this.flush(c.id)
     return this.get(c.id)
@@ -224,8 +236,8 @@ export class Conversations {
     this.all.delete(id) // from here on nothing saves it again
     clearTimeout(this.saveTimers.get(id))
     this.saveTimers.delete(id)
+    await running?.done // until then it may write files
     await this.store.deleteConversation(id)
-    await running?.done
   }
 
   async send(id: string, input: Record<string, unknown>): Promise<void> {
@@ -236,28 +248,42 @@ export class Conversations {
     const busy = () => { if (this.turns.has(id)) throw new HttpError(409, 'Wait for the current reply to finish, or stop it') }
     busy()
     const agent = await this.agents.get(c.agentId)
-    const cwd = await resolveDirectory(c.cwd)
+    const cwd = c.workspace ? await this.store.makeWorkspace(id) : await resolveDirectory(c.cwd)
     const env = childEnv(agent.env)
     const command = findCommand(agent.command, env)
     if (!command) throw new HttpError(400, `"${agent.command}" was not found on this computer`)
     const images: (TurnImage & { url: string })[] = []
     const files: SentFile[] = []
+    const placed: string[] = [] // in the workspace
+    let before: Snapshot | null = null
+    let request = ''
     try {
       const newFiles = checkFiles(agent, input.files)
-      for (const { extension, mediaType, data } of checkImages(agent, input.images)) {
+      const newImages = checkImages(agent, input.images)
+      for (const { extension, mediaType, data } of newImages) {
         const { name, path: file } = await this.store.saveImage(id, extension, data)
         images.push({ path: file, mediaType, base64: data.toString('base64'), url: `/api/conversations/${id}/images/${name}` })
       }
       for (const { name, data } of newFiles) files.push({ ...await this.store.saveFile(id, name, data), name, size: data.length })
+      if (c.workspace) {
+        // The agent gets copies it can change; the chat keeps showing what was sent.
+        for (const { name, path: from } of [...files, ...images.map((image, n) => ({ name: newImages[n].name, path: image.path }))]) {
+          const to = path.join(cwd, freeName(name, await readdir(cwd)))
+          placed.push(to)
+          await copyFile(from, to)
+        }
+        before = await snapshot(cwd)
+        request = withAttachments(text, placed.slice(0, files.length), placed.slice(files.length), true)
+      } else request = withAttachments(text, files.map((f) => f.path), images.map((i) => i.path), false)
       // Everything below is synchronous, so two requests cannot both get here.
       busy()
       if (!this.all.has(id)) throw new HttpError(404, 'This chat no longer exists')
       if (this.closing) throw new HttpError(503, 'Agent UI is shutting down')
     } catch (error) {
-      await Promise.all([...images.map((i) => this.store.deleteImage(i.path)), ...files.map((f) => this.store.deleteFile(id, f.id))])
+      await Promise.all([...placed.map((f) => rm(f, { force: true })), ...images.map((i) => this.store.deleteImage(i.path)), ...files.map((f) => this.store.deleteFile(id, f.id))])
       throw error
     }
-    this.start(c, agent, { command, cwd, env }, text, images, files)
+    this.start(c, agent, { command, cwd, env }, text, request, images, files, before)
   }
 
   imageFile(id: string, name: string): string {
@@ -331,6 +357,7 @@ export class Conversations {
     }
     if (!loaded) throw new HttpError(404, 'This session was not found')
     return this.add({
+      id: randomUUID(), workspace: false,
       title: titleFrom(loaded.title) || 'Terminal session', titled: true, agentId: agent.id, cwd: loaded.cwd, sessionId,
       updatedAt: loaded.updatedAt, messages: loaded.messages, tokens: null, model: agent.defaultModel, effort: '', permissionMode: checkMode(agent, undefined),
     })
@@ -348,19 +375,19 @@ export class Conversations {
 
   // --- running a turn
 
-  private start(c: StoredConversation, agent: Agent, target: { command: string; cwd: string; env: Record<string, string> }, prompt: string, images: (TurnImage & { url: string })[], files: SentFile[]): void {
+  private start(c: StoredConversation, agent: Agent, target: { command: string; cwd: string; env: Record<string, string> }, text: string, request: string, images: (TurnImage & { url: string })[], files: SentFile[], before: Snapshot | null): void {
     const history = c.messages.slice()
     const now = Date.now()
     const user: Message = { id: randomUUID(), role: 'user', parts: [
       ...images.map((i, n): Part => ({ type: 'image', id: `image-${n}`, url: i.url })),
       ...files.map((f): Part => ({ type: 'file', id: f.id, name: f.name, size: f.size, url: `/api/conversations/${c.id}/files/${f.id}` })),
-      ...(prompt.trim() ? [{ type: 'text' as const, id: 'text', text: prompt }] : []),
+      ...(text.trim() ? [{ type: 'text' as const, id: 'text', text }] : []),
     ], createdAt: now, status: 'done' }
     const message: Message = { id: randomUUID(), role: 'assistant', parts: [], createdAt: now, status: 'streaming' }
     c.messages.push(user, message)
     c.updatedAt = now
     if (!c.titled) {
-      c.title = titleFrom(prompt || files[0]?.name || '') || 'Image'
+      c.title = titleFrom(text || files[0]?.name || '') || 'Image'
       c.titled = true
     }
 
@@ -370,12 +397,15 @@ export class Conversations {
     this.publish(c.id, { type: 'message.added', message })
     this.publishSummary(c)
     void this.flush(c.id)
-    running.done = this.run(c, agent, target, withFiles(prompt, files), images, history, running)
+    running.done = this.run(c, agent, target, request, images, history, running)
       .catch((error: Error) => {
         console.error(error)
         return error.message
       })
-      .then((failure) => this.finish(c, running, failure))
+      .then(async (failure) => {
+        if (before) await this.deliver(c, message, before)
+        await this.finish(c, running, failure)
+      })
   }
 
   /** Resolves with '' when all went well, otherwise with the error; the caller shows it if it isn't shown yet. */
@@ -409,10 +439,11 @@ export class Conversations {
     }
 
     const mcp = this.mcp.launch(agent)
-    const filesDir = c.messages.some((m) => m.parts.some((p) => p.type === 'file')) ? this.store.filesOf(c.id) : ''
+    const sent = (type: Part['type']) => c.messages.some((m) => m.parts.some((p) => p.type === type))
+    const readDirs = c.workspace ? [] : [...(sent('file') ? [this.store.filesOf(c.id)] : []), ...(sent('image') ? [this.store.imagesOf(c.id)] : [])]
     let turn: Turn
     try {
-      turn = ADAPTERS[agent.kind]({ agent, model: c.model, effort: c.effort, permissionMode: c.permissionMode, sessionId: c.sessionId, prompt, images, history, filesDir, mcpArgs: mcp.args }, sink)
+      turn = ADAPTERS[agent.kind]({ agent, model: c.model, effort: c.effort, permissionMode: c.permissionMode, sessionId: c.sessionId, prompt, images, history, readDirs, instructions: c.workspace ? WORKSPACE_INSTRUCTIONS : '', mcpArgs: mcp.args }, sink)
     } catch (error) {
       return (error as Error).message
     }
@@ -432,6 +463,25 @@ export class Conversations {
       return `${agent.name} ${how}.${details ? `\n\n${details}` : ''}`
     }
     return message.parts.length ? '' : `${agent.name} ended without a reply.${details ? `\n\n${details}` : ''}`
+  }
+
+  /** Attaches what the turn added or changed in the workspace to the reply, as copies: a later turn may change it again. */
+  private async deliver(c: StoredConversation, message: Message, before: Snapshot): Promise<void> {
+    if (!this.all.has(c.id)) return // deleted meanwhile
+    const attach = async (name: string, data: Buffer | string) => {
+      const saved = await this.store.saveFile(c.id, name, data)
+      const { size } = await stat(saved.path)
+      this.upsert(c, message, {
+        type: 'file', id: saved.id, name, size, url: `/api/conversations/${c.id}/files/${saved.id}`, ...(isPicture(name) && { picture: true as const }),
+      })
+    }
+    try {
+      const { files, zip } = planDelivery(before, await snapshot(c.cwd))
+      for (const file of files) await attach(path.posix.basename(file), path.join(c.cwd, file))
+      if (zip) await attach(cleanName(`${zip.folder || c.title.replace(/[/\\:]/g, ' ').replace(/[.…]+$/, '')}.zip`), await makeZip(c.cwd, zip.files))
+    } catch (error) {
+      this.upsert(c, message, { type: 'error', id: 'delivery', text: `Not every file could be sent here. ${(error as Error).message}` })
+    }
   }
 
   private async finish(c: StoredConversation, running: RunningTurn, failure: string): Promise<void> {

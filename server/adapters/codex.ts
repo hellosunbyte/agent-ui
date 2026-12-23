@@ -64,6 +64,7 @@ function toolPart(item: Json, finished: boolean): ToolPart | null {
 export const codex: Adapter = (input, sink) => {
   // Before the other options: -i takes every value up to the next one.
   const options = [...input.images.flatMap((i) => ['-i', i.path]), '--json', '--skip-git-repo-check', '-c', `sandbox_mode="${SANDBOX[input.permissionMode]}"`]
+  if (input.instructions) options.push('-c', `developer_instructions=${JSON.stringify(input.instructions)}`)
   options.push(...input.mcpArgs)
   if (input.model) options.push('-m', input.model)
   if (input.effort) options.push('-c', `model_reasoning_effort="${input.effort}"`)
