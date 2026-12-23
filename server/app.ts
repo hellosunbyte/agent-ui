@@ -1,4 +1,4 @@
-import { readdir, stat } from 'node:fs/promises'
+import { mkdir, readdir, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import { homedir } from 'node:os'
@@ -80,6 +80,7 @@ export async function createApp(options: { distDir: string; home?: string }): Pr
       case 'GET workspaces': return json(await conversations.workspaces())
       case 'DELETE workspaces/:id': await conversations.clearWorkspace(id); return json(ok)
       case 'GET directories': return json(await directories(url.searchParams.get('path')))
+      case 'POST directories': return json(await createDirectory(await readJson(req)), 201)
       default: throw new HttpError(404, 'Not found')
     }
   }
@@ -133,6 +134,24 @@ export async function createApp(options: { distDir: string; home?: string }): Pr
       })
     },
   }
+}
+
+async function createDirectory(input: Record<string, unknown>): Promise<DirectoryListing> {
+  const parent = await resolveDirectory(input.path)
+  const name = typeof input.name === 'string' ? input.name.trim() : ''
+  if (!name) throw new HttpError(400, 'Enter a name for the folder')
+  if (name === '.' || name === '..' || /[/\\\0]/.test(name)) throw new HttpError(400, 'A folder name cannot contain / or \\')
+  const dir = path.join(parent, name)
+  try {
+    await mkdir(dir)
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException
+    if (code === 'EEXIST') throw new HttpError(409, `There is already something called “${name}” here`)
+    if (code === 'ENAMETOOLONG') throw new HttpError(400, 'This name is too long')
+    if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') throw new HttpError(403, `You can't create folders in ${parent}`)
+    throw error
+  }
+  return directories(dir)
 }
 
 async function directories(input: string | null): Promise<DirectoryListing> {

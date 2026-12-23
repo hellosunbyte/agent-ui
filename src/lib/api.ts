@@ -70,5 +70,6 @@ export const api = {
     request<Conversation>('POST', '/terminal-sessions/import', { agentId, sessionId }),
   workspaces: () => request<Workspace[]>('GET', '/workspaces'),
   clearWorkspace: (id: string) => request<{ ok: true }>('DELETE', `/workspaces/${enc(id)}`),
+  createDirectory: (path: string, name: string) => request<DirectoryListing>('POST', '/directories', { path, name }),
   directories: (path?: string) => request<DirectoryListing>('GET', `/directories${path ? `?path=${enc(path)}` : ''}`),
 }

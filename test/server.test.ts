@@ -623,6 +623,17 @@ test('moving a chat to another folder: the session goes along, files are copied 
   rmSync(dir, { recursive: true })
 })
 
+test('new folders: made where asked, never over something else', async () => {
+  const make = (name: unknown, expected = [201], where = work) => api('POST', 'directories', { path: where, name }, expected)
+  const made = await make(' My r\u00e9sum\u00e9s ')
+  assert.deepEqual([made.path, made.parent, made.directories], [path.join(work, 'My r\u00e9sum\u00e9s'), work, []])
+  assert.ok((await api('GET', `directories?path=${encodeURIComponent(work)}`)).directories.some((d: { path: string }) => d.path === made.path))
+  await make('My r\u00e9sum\u00e9s', [409])
+  for (const name of ['', '  ', '.', '..', 'a/b', '../x', 'a\\b', 'a\0b', 5, 'x'.repeat(300)]) await make(name, [400])
+  await make('x', [400], path.join(work, 'missing'))
+  rmSync(made.path, { recursive: true })
+})
+
 test('codex keeps the instructions the user has set', async () => {
   const config = path.join(home, '.codex/config.toml')
   const old = readFileSync(config, 'utf8')

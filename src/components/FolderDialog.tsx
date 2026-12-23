@@ -1,4 +1,4 @@
-import { ArrowUp, Folder, History, House } from 'lucide-react'
+import { ArrowUp, Folder, FolderPlus, History, House } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DirectoryListing } from '../../shared/types.ts'
 import { api, errorText } from '../lib/api.ts'
@@ -17,24 +17,28 @@ export function FolderDialog({ start, onPick, onClose, onNone }: {
   const [path, setPath] = useState(start)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
+  /** Of a new folder; null when none is being made. */
+  const [name, setName] = useState<string | null>(null)
   const request = useRef(0)
   const body = useRef<HTMLDivElement>(null)
 
-  const open = useCallback(async (to?: string) => {
+  const load = useCallback(async (get: () => Promise<DirectoryListing>) => {
     const n = ++request.current
     setLoading(true)
     setError('')
     try {
-      const d = await api.directories(to)
+      const d = await get()
       if (n !== request.current) return
       setListing(d)
       setPath(d.path)
+      setName(null)
       body.current?.scrollTo(0, 0)
     } catch (e) {
       if (n === request.current) setError(errorText(e))
     }
     if (n === request.current) setLoading(false)
   }, [])
+  const open = useCallback((to?: string) => load(() => api.directories(to)), [load])
   useEffect(() => void open(start || undefined), [open, start])
 
   const recent = [...new Set([...recentFolders(), ...(conversations ?? []).flatMap((c) => (c.workspace ? [] : [c.cwd]))])].filter(Boolean).slice(0, 5)
@@ -46,8 +50,20 @@ export function FolderDialog({ start, onPick, onClose, onNone }: {
         <button type="button" className="icon-btn" aria-label="Home folder" title="Home folder" onClick={() => open()}><House size={18} /></button>
         <button type="button" className="icon-btn" aria-label="Up one folder" title="Up one folder" disabled={!listing?.parent} onClick={() => listing?.parent && open(listing.parent)}><ArrowUp size={18} /></button>
         <input className="field" value={path} aria-label="Folder location" spellCheck={false} autoCapitalize="off" onChange={(e) => setPath(e.target.value)} />
-        {typed && <button className="btn">Go</button>}
+        {typed ? <button className="btn">Go</button> : (
+          <button type="button" className="icon-btn" aria-label="New folder" title="New folder" aria-expanded={name !== null} disabled={!listing} onClick={() => setName(name === null ? '' : null)}><FolderPlus size={18} /></button>
+        )}
       </form>
+      {name !== null && listing && (
+        <form className="path-row" onSubmit={(e) => { e.preventDefault(); if (name.trim() && !loading) void load(() => api.createDirectory(listing.path, name)) }}>
+          <input
+            className="field" value={name} autoFocus placeholder={`Name of the new folder in “${folderName(listing.path)}”`} aria-label="Name of the new folder"
+            spellCheck={false} autoCapitalize="off" autoComplete="off" onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setName(null) } }}
+          />
+          <button className="btn" disabled={!name.trim() || loading}>Create</button>
+        </form>
+      )}
       {error && <p className="form-error" role="alert">{error}</p>}
       <div ref={body} className="folder-body" aria-busy={loading}>
         {recent.length > 0 && (
@@ -73,7 +89,7 @@ export function FolderDialog({ start, onPick, onClose, onNone }: {
         {onNone && <button className="btn" onClick={onNone}>No folder</button>}
         <span className="grow" />
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn primary" disabled={!listing || loading || typed} onClick={() => listing && onPick(listing.path)}>Use this folder</button>
+        <button className="btn primary" disabled={!listing || loading || typed || !!name?.trim()} onClick={() => listing && onPick(listing.path)}>Use this folder</button>
       </footer>
     </Dialog>
   )

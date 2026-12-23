@@ -215,6 +215,7 @@ POST   /api/terminal-sessions/import     { agentId, sessionId } -> Conversation 
 GET    /api/workspaces                   Workspace[]                  (those with something in them, biggest first)
 DELETE /api/workspaces/:id               -> { ok: true }  (the chat and the files sent in it stay); 409 while running
 GET    /api/directories?path=            DirectoryListing             (no path = home)
+POST   /api/directories                  { path, name } -> DirectoryListing of the new folder
 */
 export interface ImageInput {
   mediaType: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
