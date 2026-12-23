@@ -1,8 +1,8 @@
 import { ArrowDown, Folder, PanelLeft, SquareTerminal } from 'lucide-react'
 import { startTransition, useCallback, useEffect, useState } from 'react'
-import type { ImageInput, Message, PermissionMode, PermissionReply } from '../../shared/types.ts'
+import type { Message, PermissionMode, PermissionReply } from '../../shared/types.ts'
 import { api } from '../lib/api.ts'
-import { toAttachment } from '../lib/images.ts'
+import { toAttachment, toMessage, type Attachment } from '../lib/attachments.ts'
 import { textOf } from '../lib/parts.ts'
 import { rememberChoice } from '../lib/storage.ts'
 import { toastError, toastInfo } from '../lib/toast.ts'
@@ -39,10 +39,10 @@ export function ChatView({ id, openSidebar, onNewChat }: { id: string; openSideb
     document.title = title ? `${waiting ? '(!) ' : ''}${title}` : 'Agent UI'
   }, [title, waiting])
 
-  const send = useCallback(async (text: string, images: ImageInput[] = []) => {
+  const send = useCallback(async (text: string, attachments: Attachment[] = []) => {
     toBottom()
     try {
-      await api.send(id, { text, images })
+      await api.send(id, toMessage(text, attachments))
       return true
     } catch (e) {
       toastError(e)
@@ -74,12 +74,12 @@ export function ChatView({ id, openSidebar, onNewChat }: { id: string; openSideb
   const retry = useCallback(async () => {
     if (!lastRequest) return
     try {
-      const images = await Promise.all(lastRequest.parts.flatMap((p) => p.type === 'image' ? [fetch(p.url).then(async (r) => {
-        if (!r.ok) throw new Error('The image of this message is no longer there.')
-        const { mediaType, data } = await toAttachment(await r.blob())
-        return { mediaType, data }
+      const attachments = await Promise.all(lastRequest.parts.flatMap((p) => p.type === 'image' || p.type === 'file' ? [fetch(p.url).then(async (r) => {
+        if (!r.ok) throw new Error('A file of this message is no longer there.')
+        const blob = await r.blob()
+        return toAttachment(new File([blob], p.type === 'file' ? p.name : 'image', { type: p.type === 'file' ? '' : blob.type }))
       })] : []))
-      await send(textOf(lastRequest.parts), images)
+      await send(textOf(lastRequest.parts), attachments)
     } catch (e) {
       toastError(e)
     }

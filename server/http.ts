@@ -72,6 +72,15 @@ export async function sendImage(res: ServerResponse, file: string): Promise<void
   res.end(data)
 }
 
+/** Always as a download: a page opened from here could otherwise use this server's API. */
+export async function sendDownload(res: ServerResponse, file: string): Promise<void> {
+  const data = await readFile(file).catch(() => null)
+  if (!data) throw new HttpError(404, 'This file no longer exists')
+  const name = encodeURIComponent(path.basename(file)).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)
+  res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': data.length, 'content-disposition': `attachment; filename*=UTF-8''${name}`, 'cache-control': 'no-store' })
+  res.end(data)
+}
+
 export async function serveStatic(req: IncomingMessage, res: ServerResponse, root: string, pathname: string): Promise<void> {
   if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Not allowed')
   let decoded: string

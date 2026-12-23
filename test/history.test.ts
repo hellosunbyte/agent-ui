@@ -31,7 +31,7 @@ async function put(file: string, data: string | Buffer, age = 0) {
 /** user/assistant text of each message, tools as [name: title -> output] */
 const outline = (messages: Message[] | undefined) => (messages ?? []).map((message) => `${message.role}: ` + message.parts.map((part) => {
   if (part.type === 'tool') return `[${part.name}: ${part.title} -> ${part.output}]`
-  return part.type === 'permission' || part.type === 'image' ? '?' : part.type === 'text' ? part.text : `(${part.type} ${part.text})`
+  return part.type === 'permission' || part.type === 'image' || part.type === 'file' ? '?' : part.type === 'text' ? part.text : `(${part.type} ${part.text})`
 }).join(' | '))
 
 // ---- Claude ----

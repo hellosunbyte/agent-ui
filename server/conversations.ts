@@ -49,6 +49,29 @@ function checkImages(agent: Agent, input: unknown): { extension: string; mediaTy
   })
 }
 
+interface SentFile { id: string; name: string; path: string; size: number }
+
+function checkFiles(agent: Agent, input: unknown): { name: string; data: Buffer }[] {
+  if (input === undefined) return []
+  if (!Array.isArray(input) || input.length > 10) throw new HttpError(400, 'At most 10 files can be sent at once')
+  if (input.length && agent.kind === 'generic') throw new HttpError(400, `${agent.name} cannot receive files from here`)
+  return input.map((file) => {
+    // The name ends up in a path and in the prompt: no folders, control or direction-changing characters.
+    const plain = typeof file?.name === 'string' ? file.name.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/g, '').split(/[/\\]/).at(-1)!.trim() : ''
+    const extension = path.extname(plain).slice(0, 20)
+    const base = [...plain.slice(0, plain.length - path.extname(plain).length)].slice(0, 60).join('')
+    const name = `${base}${extension}`.replace(/^\.+/, '') || 'file'
+    const data = Buffer.from(typeof file?.data === 'string' ? file.data : '', 'base64')
+    if (!data.length) throw new HttpError(400, `${name} is empty`)
+    if (data.length > 25 * 1024 * 1024) throw new HttpError(400, 'Files can be at most 25 MB each')
+    return { name, data }
+  })
+}
+
+/** Neither CLI takes files as such, but both can open them. */
+const withFiles = (prompt: string, files: SentFile[]): string => (!files.length ? prompt
+  : `${prompt.trim() ? `${prompt}\n\n` : ''}The user attached ${files.length === 1 ? 'this file. Read it' : 'these files. Read them'}:\n${files.map((f) => `- ${f.path}`).join('\n')}`)
+
 type Listener = (json: string) => void
 
 export async function resolveDirectory(input: unknown): Promise<string> {
@@ -208,7 +231,8 @@ export class Conversations {
   async send(id: string, input: Record<string, unknown>): Promise<void> {
     const c = this.require(id)
     const text = typeof input.text === 'string' ? input.text.replaceAll('\0', '') : ''
-    if (!text.trim() && !(Array.isArray(input.images) && input.images.length)) throw new HttpError(400, 'Write a message first')
+    const some = (v: unknown) => Array.isArray(v) && v.length > 0
+    if (!text.trim() && !some(input.images) && !some(input.files)) throw new HttpError(400, 'Write a message first')
     const busy = () => { if (this.turns.has(id)) throw new HttpError(409, 'Wait for the current reply to finish, or stop it') }
     busy()
     const agent = await this.agents.get(c.agentId)
@@ -217,26 +241,36 @@ export class Conversations {
     const command = findCommand(agent.command, env)
     if (!command) throw new HttpError(400, `"${agent.command}" was not found on this computer`)
     const images: (TurnImage & { url: string })[] = []
+    const files: SentFile[] = []
     try {
+      const newFiles = checkFiles(agent, input.files)
       for (const { extension, mediaType, data } of checkImages(agent, input.images)) {
         const { name, path: file } = await this.store.saveImage(id, extension, data)
         images.push({ path: file, mediaType, base64: data.toString('base64'), url: `/api/conversations/${id}/images/${name}` })
       }
+      for (const { name, data } of newFiles) files.push({ ...await this.store.saveFile(id, name, data), name, size: data.length })
       // Everything below is synchronous, so two requests cannot both get here.
       busy()
       if (!this.all.has(id)) throw new HttpError(404, 'This chat no longer exists')
       if (this.closing) throw new HttpError(503, 'Agent UI is shutting down')
     } catch (error) {
-      await Promise.all(images.map((i) => this.store.deleteImage(i.path)))
+      await Promise.all([...images.map((i) => this.store.deleteImage(i.path)), ...files.map((f) => this.store.deleteFile(id, f.id))])
       throw error
     }
-    this.start(c, agent, { command, cwd, env }, text, images)
+    this.start(c, agent, { command, cwd, env }, text, images, files)
   }
 
   imageFile(id: string, name: string): string {
     this.require(id)
     const file = this.store.imageFile(id, name)
     if (!file) throw new HttpError(404, 'This image no longer exists')
+    return file
+  }
+
+  async file(id: string, fileId: string): Promise<string> {
+    this.require(id)
+    const file = await this.store.findFile(id, fileId)
+    if (!file) throw new HttpError(404, 'This file no longer exists')
     return file
   }
 
@@ -314,18 +348,19 @@ export class Conversations {
 
   // --- running a turn
 
-  private start(c: StoredConversation, agent: Agent, target: { command: string; cwd: string; env: Record<string, string> }, prompt: string, images: (TurnImage & { url: string })[]): void {
+  private start(c: StoredConversation, agent: Agent, target: { command: string; cwd: string; env: Record<string, string> }, prompt: string, images: (TurnImage & { url: string })[], files: SentFile[]): void {
     const history = c.messages.slice()
     const now = Date.now()
     const user: Message = { id: randomUUID(), role: 'user', parts: [
       ...images.map((i, n): Part => ({ type: 'image', id: `image-${n}`, url: i.url })),
+      ...files.map((f): Part => ({ type: 'file', id: f.id, name: f.name, size: f.size, url: `/api/conversations/${c.id}/files/${f.id}` })),
       ...(prompt.trim() ? [{ type: 'text' as const, id: 'text', text: prompt }] : []),
     ], createdAt: now, status: 'done' }
     const message: Message = { id: randomUUID(), role: 'assistant', parts: [], createdAt: now, status: 'streaming' }
     c.messages.push(user, message)
     c.updatedAt = now
     if (!c.titled) {
-      c.title = titleFrom(prompt) || 'Image'
+      c.title = titleFrom(prompt || files[0]?.name || '') || 'Image'
       c.titled = true
     }
 
@@ -335,7 +370,7 @@ export class Conversations {
     this.publish(c.id, { type: 'message.added', message })
     this.publishSummary(c)
     void this.flush(c.id)
-    running.done = this.run(c, agent, target, prompt, images, history, running)
+    running.done = this.run(c, agent, target, withFiles(prompt, files), images, history, running)
       .catch((error: Error) => {
         console.error(error)
         return error.message
@@ -374,9 +409,10 @@ export class Conversations {
     }
 
     const mcp = this.mcp.launch(agent)
+    const filesDir = c.messages.some((m) => m.parts.some((p) => p.type === 'file')) ? this.store.filesOf(c.id) : ''
     let turn: Turn
     try {
-      turn = ADAPTERS[agent.kind]({ agent, model: c.model, effort: c.effort, permissionMode: c.permissionMode, sessionId: c.sessionId, prompt, images, history, mcpArgs: mcp.args }, sink)
+      turn = ADAPTERS[agent.kind]({ agent, model: c.model, effort: c.effort, permissionMode: c.permissionMode, sessionId: c.sessionId, prompt, images, history, filesDir, mcpArgs: mcp.args }, sink)
     } catch (error) {
       return (error as Error).message
     }

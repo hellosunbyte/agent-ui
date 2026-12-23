@@ -1,9 +1,8 @@
 import { ChevronDown, Folder, PanelLeft } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import type { ImageInput } from '../../shared/types.ts'
 import { startEffort, startMode, startModel } from '../lib/agents.ts'
 import { api } from '../lib/api.ts'
-import { setImageDraft } from '../lib/images.ts'
+import { setAttachmentDraft, toMessage, type Attachment } from '../lib/attachments.ts'
 import { draftKey, recentFolders, rememberChoice, rememberedChoice, rememberFolder, storage } from '../lib/storage.ts'
 import { toastError } from '../lib/toast.ts'
 import { useApp } from '../lib/useAppData.ts'
@@ -39,7 +38,7 @@ export function NewChat({ openSidebar, onAgents }: { openSidebar?: () => void; o
     rerender((n) => n + 1)
   }
 
-  const send = async (text: string, images: ImageInput[] = []) => {
+  const send = async (text: string, attachments: Attachment[] = []) => {
     if (!agent) return false
     try {
       const folder = cwd || (await api.directories()).path
@@ -47,10 +46,10 @@ export function NewChat({ openSidebar, onAgents }: { openSidebar?: () => void; o
       storage.set('agent', agent.id)
       rememberFolder(folder)
       try {
-        await api.send(c.id, { text, images })
+        await api.send(c.id, toMessage(text, attachments))
       } catch (e) {
         storage.set(draftKey(c.id), text) // the chat exists now: go there and try again from its own box
-        setImageDraft(c.id, images.map((i) => ({ ...i, id: crypto.randomUUID(), preview: `data:${i.mediaType};base64,${i.data}` })))
+        setAttachmentDraft(c.id, attachments)
         toastError(e)
       }
       void refresh()

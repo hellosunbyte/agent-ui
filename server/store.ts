@@ -32,6 +32,7 @@ export class Store {
   readonly mcpConfigFile: string
   private readonly conversationsDir: string
   private readonly imagesDir: string
+  private readonly filesDir: string
   private readonly queues = new Map<string, Promise<void>>()
 
   constructor(dir = process.env.AGENT_UI_HOME || path.join(homedir(), '.agent-ui')) {
@@ -39,10 +40,11 @@ export class Store {
     this.conversationsDir = path.join(this.dir, 'conversations')
     this.mcpConfigFile = path.join(this.dir, 'mcp-claude.json')
     this.imagesDir = path.join(this.dir, 'images')
+    this.filesDir = path.join(this.dir, 'files')
   }
 
   async init(): Promise<void> {
-    for (const dir of [this.dir, this.conversationsDir, this.imagesDir]) {
+    for (const dir of [this.dir, this.conversationsDir, this.imagesDir, this.filesDir]) {
       await mkdir(dir, { recursive: true, mode: 0o700 })
       await chmod(dir, 0o700)
     }
@@ -78,7 +80,7 @@ export class Store {
     const file = this.file(id)
     return this.enqueue(file, async () => {
       await rm(file, { force: true })
-      await rm(path.join(this.imagesDir, id), { recursive: true, force: true })
+      for (const dir of [this.imagesDir, this.filesDir]) await rm(path.join(dir, id), { recursive: true, force: true })
     })
   }
 
@@ -98,6 +100,32 @@ export class Store {
 
   async deleteImage(file: string): Promise<void> {
     await rm(file, { force: true })
+  }
+
+  /** Where the files of a chat are. */
+  filesOf(id: string): string {
+    if (!isConversationId(id)) throw new Error('Invalid conversation id')
+    return path.join(this.filesDir, id)
+  }
+
+  /** Each in a folder of its own, so that it can keep its name. */
+  async saveFile(id: string, name: string, data: Buffer): Promise<{ id: string; path: string }> {
+    const fileId = randomUUID()
+    const dir = path.join(this.filesOf(id), fileId)
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    await writeFile(path.join(dir, name), data, { mode: 0o600 })
+    return { id: fileId, path: path.join(dir, name) }
+  }
+
+  async findFile(id: string, fileId: string): Promise<string | null> {
+    if (!isConversationId(fileId)) return null
+    const dir = path.join(this.filesOf(id), fileId)
+    const [name] = await readdir(dir).catch(() => [])
+    return name === undefined ? null : path.join(dir, name)
+  }
+
+  async deleteFile(id: string, fileId: string): Promise<void> {
+    if (isConversationId(fileId)) await rm(path.join(this.filesOf(id), fileId), { recursive: true, force: true })
   }
 
   async loadList(name: ListName): Promise<unknown[]> {

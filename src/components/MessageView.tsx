@@ -1,6 +1,7 @@
-import { ChevronRight, CircleAlert, Lightbulb, RotateCcw, Wrench } from 'lucide-react'
+import { ChevronRight, CircleAlert, FileText, Lightbulb, RotateCcw, Wrench } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
-import type { ImagePart, Message, Part, PermissionReply } from '../../shared/types.ts'
+import type { FilePart, ImagePart, Message, Part, PermissionReply } from '../../shared/types.ts'
+import { formatSize } from '../lib/attachments.ts'
 import { groupParts, textOf } from '../lib/parts.ts'
 import { CopyButton } from './CopyButton.tsx'
 import { Markdown } from './Markdown.tsx'
@@ -48,7 +49,7 @@ function ToolGroup({ parts, count, failed, onReply }: { parts: Part[]; count: nu
 
 const LONG = 1800
 
-function UserMessage({ text, images }: { text: string; images: ImagePart[] }) {
+function UserMessage({ text, images, files }: { text: string; images: ImagePart[]; files: FilePart[] }) {
   const [open, setOpen] = useState(false)
   const long = text.length > LONG || text.split('\n', 26).length > 25
   return (
@@ -56,6 +57,11 @@ function UserMessage({ text, images }: { text: string; images: ImagePart[] }) {
       {images.length > 0 && (
         <div className="sent-images">
           {images.map((i) => <a key={i.id} href={i.url} target="_blank" rel="noopener" aria-label="Open the image"><img src={i.url} alt="Sent image" /></a>)}
+        </div>
+      )}
+      {files.length > 0 && (
+        <div className="sent-images">
+          {files.map((f) => <a key={f.id} className="file-chip" href={f.url} download={f.name} title={`Download ${f.name}`}><FileText size={20} /><span><span className="ellipsis">{f.name}</span><small>{formatSize(f.size)}</small></span></a>)}
         </div>
       )}
       {text && <div className="bubble">
@@ -71,7 +77,7 @@ function isQuiet(parts: Part[]) {
   const last = parts.at(-1)
   if (!last) return true
   if (last.type === 'text' || last.type === 'reasoning') return !last.text.trim()
-  if (last.type === 'image') return true
+  if (last.type === 'image' || last.type === 'file') return true
   return last.type === 'permission' ? last.status !== 'pending' : last.type === 'tool' && last.status !== 'running'
 }
 
@@ -79,7 +85,7 @@ export const MessageView = memo(function MessageView({ message: m, live, onReply
   message: Message; live: boolean; onReply: Reply; onRetry?: () => void
 }) {
   const blocks = useMemo(() => groupParts(m.parts), [m.parts])
-  if (m.role === 'user') return <UserMessage text={textOf(m.parts)} images={m.parts.filter((p) => p.type === 'image')} />
+  if (m.role === 'user') return <UserMessage text={textOf(m.parts)} images={m.parts.filter((p) => p.type === 'image')} files={m.parts.filter((p) => p.type === 'file')} />
   const lastPart = m.parts.at(-1)
   const text = textOf(m.parts)
   return (

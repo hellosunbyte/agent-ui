@@ -32,6 +32,7 @@ function parseQuestions(input: Json): Question[] | undefined {
 export const claude: Adapter = (input, sink) => {
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
     '--permission-prompt-tool', 'stdio', '--permission-mode', MODES[input.permissionMode]]
+  if (input.filesDir) args.push('--add-dir', input.filesDir) // may be read without asking
   args.push(...input.mcpArgs)
   if (input.model) args.push('--model', input.model)
   if (input.effort) args.push('--effort', input.effort)

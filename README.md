@@ -24,9 +24,11 @@ Don't use the same session in both places at the same moment.
 
 Claude asks in the page before it does something that needs approval. Codex cannot ask when run this way, so you choose what it may do up front: read only, edit files in the folder, or full access.
 
-## Images
+## Files and images
 
-Paste or drop images into the message box, or use the image button. Claude and Codex only. They are kept in `~/.agent-ui/images` until you delete the chat.
+Paste or drop them into the message box, or use the paperclip. Claude and Codex only. At most 10 at once and 25 MB per file. The agent gets a copy, kept in `~/.agent-ui` until you delete the chat; your original is not touched.
+
+Claude reads PDFs and text itself. For Word, Excel and other formats both agents use the programs on this computer, so Claude may ask to run a command. To have a file changed, put it in the chat's folder instead.
 
 ## MCP servers
 

@@ -13,6 +13,8 @@ export interface TurnInput {
   /** May be '' when there are images. */
   prompt: string
   images: TurnImage[]
+  /** Folder with the files the user sent in this chat; '' when there are none. */
+  filesDir: string
   /** Options that give the CLI the user's MCP servers. */
   mcpArgs: string[]
   /** Messages before this prompt. */

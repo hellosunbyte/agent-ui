@@ -120,7 +120,9 @@ export interface PermissionPart {
 export interface ErrorPart { type: 'error'; id: string; text: string }
 /** Only in user messages. */
 export interface ImagePart { type: 'image'; id: string; url: string }
-export type Part = ImagePart | TextPart | ReasoningPart | ToolPart | PermissionPart | ErrorPart
+/** Only in user messages. `url` downloads the copy that was sent. */
+export interface FilePart { type: 'file'; id: string; name: string; size: number; url: string }
+export type Part = ImagePart | FilePart | TextPart | ReasoningPart | ToolPart | PermissionPart | ErrorPart
 
 export type MessageStatus = 'streaming' | 'done' | 'stopped' | 'error'
 export interface Message {
@@ -199,6 +201,7 @@ POST   /api/conversations/:id/messages   SendMessage -> 202 { ok: true }; 409 wh
 POST   /api/conversations/:id/stop       -> { ok: true }
 POST   /api/conversations/:id/permissions/:requestId   PermissionReply -> { ok: true }
 GET    /api/conversations/:id/images/:name   the picture of an ImagePart
+GET    /api/conversations/:id/files/:fileId  downloads the file of a FilePart
 GET    /api/conversations/:id/events     SSE of ServerEvent
 GET    /api/terminal-sessions?agentId=   TerminalSession[]            (newest first, at most 200)
 POST   /api/terminal-sessions/import     { agentId, sessionId } -> Conversation (existing one if already imported)
@@ -209,8 +212,13 @@ export interface ImageInput {
   /** base64 */
   data: string
 }
-/** Text, images (at most 10; claude and codex only), or both. */
-export interface SendMessage { text: string; images?: ImageInput[] }
+export interface FileInput {
+  name: string
+  /** base64 */
+  data: string
+}
+/** Text, images, files, or any mix. At most 10 images and 10 files; claude and codex only. */
+export interface SendMessage { text: string; images?: ImageInput[]; files?: FileInput[] }
 
 export interface CreateConversation {
   agentId: string

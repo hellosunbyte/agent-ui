@@ -1,9 +1,9 @@
-import { ArrowUp, AudioLines, Brain, ChevronDown, ImagePlus, Mic, ShieldCheck, Square, TriangleAlert, X } from 'lucide-react'
+import { ArrowUp, AudioLines, Brain, ChevronDown, FileText, Mic, Paperclip, ShieldCheck, Square, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import type { Agent, ImageInput, Message, PermissionMode } from '../../shared/types.ts'
+import type { Agent, Message, PermissionMode } from '../../shared/types.ts'
 import { effortOptions, modelOptions, modeOptions, type Option } from '../lib/agents.ts'
 import { canListen, listen, listensLocally, speechLanguage, UNSUPPORTED } from '../lib/speech.ts'
-import { imageDraft, imagesIn, MAX_IMAGES, setImageDraft, toAttachment, type Attachment } from '../lib/images.ts'
+import { attachmentDraft, filesIn, formatSize, noRoom, setAttachmentDraft, toAttachment, type Attachment } from '../lib/attachments.ts'
 import { draftKey, storage } from '../lib/storage.ts'
 import { toastError, toastInfo } from '../lib/toast.ts'
 import { isNarrow } from '../lib/util.ts'
@@ -48,7 +48,7 @@ export function Composer({ id, agent, model, effort, mode, running = false, wait
   blocked?: boolean
   placeholder: string
   /** Resolves to false when it failed; the text then returns to the box. */
-  onSend: (text: string, images?: ImageInput[]) => Promise<boolean>
+  onSend: (text: string, attachments?: Attachment[]) => Promise<boolean>
   onStop?: () => Promise<void>
   onModel: (id: string) => void; onEffort: (id: string) => void; onMode: (id: PermissionMode) => void
 }) {
@@ -56,26 +56,24 @@ export function Composer({ id, agent, model, effort, mode, running = false, wait
   const [busy, setBusy] = useState(false)
   const box = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
-  const [images, setImages] = useState(() => imageDraft(id))
+  const [attachments, setAttachments] = useState(() => attachmentDraft(id))
   const [preparing, setPreparing] = useState(0)
-  const takesImages = agent !== undefined && agent.kind !== 'generic'
-  const changeImages = (change: (now: Attachment[]) => Attachment[]) => {
-    const next = change(imageDraft(id))
-    setImageDraft(id, next)
-    setImages(next)
+  const takesFiles = agent !== undefined && agent.kind !== 'generic'
+  const changeAttachments = (change: (now: Attachment[]) => Attachment[]) => {
+    const next = change(attachmentDraft(id))
+    setAttachmentDraft(id, next)
+    setAttachments(next)
   }
-  const addImages = async (files: Blob[]) => {
+  const attach = async (files: File[]) => {
     if (!files.length || !agent) return
-    if (!takesImages) return toastError(`${agent.name} can't receive images from here. Claude and Codex can.`)
+    if (!takesFiles) return toastError(`${agent.name} can't receive files from here. Claude and Codex can.`)
     setPreparing((n) => n + 1)
     for (const file of files) {
-      if (imageDraft(id).length >= MAX_IMAGES) {
-        toastError(`You can send up to ${MAX_IMAGES} images at once.`)
-        break
-      }
       try {
-        const image = await toAttachment(file)
-        changeImages((now) => [...now, image])
+        const next = await toAttachment(file)
+        const problem = noRoom(attachmentDraft(id), next)
+        if (problem) { toastError(problem); break }
+        changeAttachments((now) => [...now, next])
       } catch (e) {
         toastError(e)
       }
@@ -131,17 +129,17 @@ export function Composer({ id, agent, model, effort, mode, running = false, wait
     setText(value)
     storage.set(draftKey(id), value)
   }
-  const canSend = !running && !blocked && !busy && !preparing && (images.length ? takesImages : text.trim() !== '')
+  const canSend = !running && !blocked && !busy && !preparing && (attachments.length ? takesFiles : text.trim() !== '')
   const send = async () => {
     if (!canSend) return
     endDictation()
     const sent = text
-    const sentImages = images
+    const sentAttachments = attachments
     setBusy(true)
     change('')
-    changeImages(() => [])
-    if (!(await onSend(sent.trim(), sentImages.map(({ mediaType, data }) => ({ mediaType, data }))))) {
-      changeImages((now) => [...sentImages, ...now].slice(0, MAX_IMAGES))
+    changeAttachments(() => [])
+    if (!(await onSend(sent.trim(), sentAttachments))) {
+      changeAttachments((now) => [...sentAttachments, ...now])
       const typedSince = box.current?.value ?? ''
       change(typedSince ? `${sent}\n${typedSince}` : sent)
     }
@@ -170,27 +168,28 @@ export function Composer({ id, agent, model, effort, mode, running = false, wait
   return (
     <form className="composer" onSubmit={(e) => { e.preventDefault(); void send() }}
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
-      onDrop={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); void addImages(imagesIn(e.dataTransfer)) } }}
+      onDrop={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); void attach(filesIn(e.dataTransfer)) } }}
     >
-      {(images.length > 0 || preparing > 0) && (
-        <ul className="attachments" aria-label="Images to send">
-          {images.map((i, n) => (
-            <li key={i.id}>
-              <img src={i.preview} alt={`Image ${n + 1}`} />
-              <button type="button" aria-label={`Remove image ${n + 1}`} title="Remove" onClick={() => changeImages((now) => now.filter((x) => x.id !== i.id))}><X size={13} /></button>
+      {(attachments.length > 0 || preparing > 0) && (
+        <ul className="attachments" aria-label="Files to send">
+          {attachments.map((a, n) => (
+            <li key={a.id} className={a.kind}>
+              {a.kind === 'image' ? <img src={a.preview} alt={`Image ${n + 1}`} />
+                : <span className="file-chip"><FileText size={20} /><span><span className="ellipsis">{a.name}</span><small>{formatSize(a.size)}</small></span></span>}
+              <button type="button" aria-label={`Remove ${a.kind === 'image' ? `image ${n + 1}` : a.name}`} title="Remove" onClick={() => changeAttachments((now) => now.filter((x) => x.id !== a.id))}><X size={13} /></button>
             </li>
           ))}
-          {preparing > 0 && <li className="skeleton" aria-label="Preparing image" />}
+          {preparing > 0 && <li className="skeleton" aria-label="Preparing file" />}
         </ul>
       )}
       <textarea
         ref={box} rows={1} value={text} placeholder={placeholder} aria-label="Message" enterKeyHint="send"
         onChange={(e) => change(e.target.value)}
         onPaste={(e) => {
-          const files = imagesIn(e.clipboardData)
+          const files = filesIn(e.clipboardData)
           if (!files.length) return
           e.preventDefault()
-          void addImages(files)
+          void attach(files)
         }}
         onKeyDown={(e) => {
           // keyCode 229: Safari reports the Enter that finishes an IME word after composition has ended.
@@ -200,9 +199,9 @@ export function Composer({ id, agent, model, effort, mode, running = false, wait
         }}
       />
       <div className="composer-bar">
-        {takesImages && <>
-          <button type="button" className="icon-btn" aria-label="Add images" title="Add images (you can also paste or drop them)" onClick={() => picker.current?.click()}><ImagePlus size={18} /></button>
-          <input ref={picker} type="file" accept="image/*" multiple hidden onChange={(e) => { void addImages([...(e.target.files ?? [])]); e.target.value = '' }} />
+        {takesFiles && <>
+          <button type="button" className="icon-btn" aria-label="Add files" title="Add files or images (you can also paste or drop them)" onClick={() => picker.current?.click()}><Paperclip size={18} /></button>
+          <input ref={picker} type="file" multiple hidden onChange={(e) => { void attach([...(e.target.files ?? [])]); e.target.value = '' }} />
         </>}
         {agent && <>
           <Picker label="Permissions" icon options={modeOptions(agent)} value={mode} onChange={(m) => onMode(m as PermissionMode)} />

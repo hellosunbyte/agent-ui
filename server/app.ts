@@ -6,13 +6,13 @@ import path from 'node:path'
 import type { DirectoryListing } from '../shared/types.ts'
 import { Agents } from './agents.ts'
 import { Conversations, resolveDirectory } from './conversations.ts'
-import { HttpError, guard, readJson, sendImage, sendJson, serveStatic } from './http.ts'
+import { HttpError, guard, readJson, sendDownload, sendImage, sendJson, serveStatic } from './http.ts'
 import { Mcp } from './mcp.ts'
 import { Store } from './store.ts'
 import { Usage } from './usage.ts'
 
 const HEARTBEAT_MS = 15_000
-/** Ten images of 5 MB, in base64. */
+/** About 50 MB of images and files, in base64. */
 const MAX_MESSAGE = 70 * 1024 * 1024
 const MAX_UNSENT = 32 * 1024 * 1024
 const CSP = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
@@ -71,6 +71,7 @@ export async function createApp(options: { distDir: string; home?: string }): Pr
       case 'POST conversations/:id/stop': conversations.stop(id); return json(ok)
       case 'POST conversations/:id/permissions/:id': conversations.reply(id, extra, await readJson(req)); return json(ok)
       case 'GET conversations/:id/images/:id': return sendImage(res, conversations.imageFile(id, extra))
+      case 'GET conversations/:id/files/:id': return sendDownload(res, await conversations.file(id, extra))
       case 'GET conversations/:id/events': return events(req, res, id)
       case 'GET directories': return json(await directories(url.searchParams.get('path')))
       default: throw new HttpError(404, 'Not found')

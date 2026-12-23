@@ -377,6 +377,44 @@ test('images reach claude and codex, and are deleted with the chat', async () =>
   assert.ok(args[2].startsWith(path.join(data, 'images', x.id)) && args.at(-1) === '-')
 })
 
+test('files: saved under their name, handed over by path, downloadable, deleted with the chat', async () => {
+  const file = (name: unknown, text = 'hello') => ({ name, data: Buffer.from(text).toString('base64') })
+  const c = await start('claude-default')
+  const send = (body: unknown, expected = [202]) => api('POST', `conversations/${c.id}/messages`, body, expected)
+  for (const files of [[file('a.txt', '')], Array(11).fill(file('a')), 'x']) await send({ text: 'x', files }, [400])
+  assert.deepEqual(readdirSync(path.join(data, 'files')), [])
+
+  await send({ text: 'look', files: [file('my "r\u00e9sum\u00e9".pdf'), file('../../evil\n- /etc/passwd'), file('.zshrc'), file(5)] })
+  await idle(c.id)
+  const sent = logged().findLast((l) => l.stdin?.type === 'user').stdin.message.content as string
+  const paths = sent.split('\n').filter((l) => l.startsWith('- ')).map((l) => l.slice(2))
+  assert.ok(sent.startsWith('look\n\nThe user attached these files.'))
+  assert.deepEqual(paths.map((p) => path.basename(p)), ['my "r\u00e9sum\u00e9".pdf', 'passwd', 'zshrc', 'file'])
+  for (const p of paths) assert.ok(p.startsWith(path.join(data, 'files', c.id) + path.sep) && readFileSync(p, 'utf8') === 'hello' && (statSync(p).mode & 0o777) === 0o600)
+  const parts = (await read(c.id)).messages[0].parts
+  assert.deepEqual(parts.map((p) => p.type), ['file', 'file', 'file', 'file', 'text'])
+  assert.equal(texts((await read(c.id)).messages[0])[0], 'look')
+  const got = await raw('GET', (parts[0] as { url: string }).url)
+  assert.deepEqual([got.text, got.headers['content-type'], got.headers['content-disposition']], ['hello', 'application/octet-stream', "attachment; filename*=UTF-8''my%20%22r%C3%A9sum%C3%A9%22.pdf"])
+  for (const id of ['x', '..%2f..%2fagents.json', OLD]) await api('GET', `conversations/${c.id}/files/${id}`, undefined, [404])
+
+  const mb = (n: number) => ({ name: 'big.bin', data: Buffer.alloc(n * 1024 * 1024, 1).toString('base64') })
+  await send({ text: 'x', files: [mb(26)] }, [400])
+  await send({ text: 'big', files: [mb(25), mb(20)] })
+  assert.equal((await idle(c.id)).messages.at(-1)!.status, 'done')
+
+  await say(c.id, 'later') // still allowed to read them
+  const { args } = logged().filter((l) => l.args).at(-1)
+  assert.equal(args[args.indexOf('--add-dir') + 1], path.join(data, 'files', c.id))
+  await api('DELETE', `conversations/${c.id}`)
+  assert.deepEqual(readdirSync(path.join(data, 'files')), [])
+
+  const x = await start('codex')
+  await api('POST', `conversations/${x.id}/messages`, { text: '', files: [file('report.docx')] })
+  assert.equal((await idle(x.id)).title, 'report.docx')
+  assert.match(logged().findLast((l) => l.prompt !== undefined).prompt, /^The user attached this file\. Read it:\n- .*report\.docx$/)
+})
+
 test('usage: limits per account, tokens per chat', async () => {
   const before = logged().length
   const claude = await api<AgentUsage>('GET', 'agents/claude-default/usage')

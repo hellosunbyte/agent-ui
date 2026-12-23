@@ -59,6 +59,12 @@
 }
 .attachments { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 8px 4px; }
 .attachments li { position: relative; width: 64px; height: 64px; border-radius: 12px; }
+.attachments li.file { width: 220px; max-width: 100%; }
+.file-chip { display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 260px; height: 64px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; font-size: 14px; color: var(--text); text-decoration: none; }
+.file-chip svg { flex: none; color: var(--text-2); }
+.file-chip > span { display: grid; min-width: 0; }
+.file-chip small { color: var(--text-3); }
+a.file-chip:hover { background: var(--hover); }
 .attachments img { width: 100%; height: 100%; object-fit: cover; border: 1px solid var(--line); border-radius: 12px; }
 .attachments button { position: absolute; top: -6px; right: -6px; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
 .sent-images { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: min(78%, 600px); margin-bottom: 6px; }
