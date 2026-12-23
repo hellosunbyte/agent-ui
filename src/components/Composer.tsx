@@ -4,6 +4,7 @@ import type { Agent, Message, PermissionMode } from '../../shared/types.ts'
 import { effortOptions, modelOptions, modeOptions, type Option } from '../lib/agents.ts'
 import { canListen, listen, listensLocally, speechLanguage, UNSUPPORTED } from '../lib/speech.ts'
 import { attachmentDraft, filesIn, formatSize, noRoom, setAttachmentDraft, toAttachment, type Attachment } from '../lib/attachments.ts'
+import { useFileDrop } from '../lib/fileDrop.ts'
 import { draftKey, storage } from '../lib/storage.ts'
 import { toastError, toastInfo } from '../lib/toast.ts'
 import { isNarrow } from '../lib/util.ts'
@@ -83,6 +84,7 @@ export function Composer({ id, agent, model, effort, mode, running = false, wait
 
   const [carried] = useState(() => Date.now() - voiceCarriedAt < 10_000)
   const [voice, setVoice] = useState(carried)
+  const dropping = useFileDrop(!voice, (transfer) => void attach(filesIn(transfer)))
   const [dictating, setDictating] = useState('') // the language, while it listens
   const dictation = useRef<{ stop(): void; cancel(): void } | null>(null)
   useEffect(() => {
@@ -166,10 +168,8 @@ export function Composer({ id, agent, model, effort, mode, running = false, wait
     )
   }
   return (
-    <form className="composer" onSubmit={(e) => { e.preventDefault(); void send() }}
-      onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
-      onDrop={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); void attach(filesIn(e.dataTransfer)) } }}
-    >
+    <form className="composer" onSubmit={(e) => { e.preventDefault(); void send() }}>
+      {dropping && <div className="drop-hint"><Paperclip size={28} />{takesFiles || !agent ? 'Drop to add to your message' : `${agent.name} can't receive files`}</div>}
       {(attachments.length > 0 || preparing > 0) && (
         <ul className="attachments" aria-label="Files to send">
           {attachments.map((a, n) => (

@@ -57,6 +57,7 @@
   .welcome h1 { font-size: 24px; }
   .column { padding-inline: 12px; }
 }
+.drop-hint { position: fixed; z-index: 30; inset: 10px; display: grid; place-content: center; justify-items: center; gap: 10px; border: 2px dashed var(--line-strong); border-radius: 20px; background: color-mix(in srgb, var(--bg) 88%, transparent); font-size: 18px; font-weight: 500; pointer-events: none; }
 .attachments { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 8px 4px; }
 .attachments li { position: relative; width: 64px; height: 64px; border-radius: 12px; }
 .attachments li.file { width: 220px; max-width: 100%; }
